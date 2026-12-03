@@ -1,6 +1,9 @@
 """Cisco IOS XE and IOS XR: standard NETCONF with a candidate and a confirmed commit."""
+import re
 import time
 
+import paramiko
+from lxml import etree
 from ncclient.operations import RPCError
 from netmiko import ConnectHandler
 from netmiko.exceptions import NetmikoBaseException
@@ -89,19 +92,70 @@ def confirm(router_name, comment):
 def command(router_name, command, format="text"):
     """Run one exec command on the SSH command line."""
     entry, platform = core.device(router_name)
+    how = core.login(router_name)
+    port = entry.get("ssh_port", 22)
+    keys = not how["password"]
     for attempt in range(core.ATTEMPTS):
         try:
-            ssh = ConnectHandler(device_type=platform["netmiko"], host=entry["host"],
-                                 port=entry.get("ssh_port", 22), username=entry["username"],
-                                 password=entry.get("password"), conn_timeout=20,
-                                 allow_agent="password" not in entry)
+            ssh = ConnectHandler(
+                device_type=platform["netmiko"], host=entry["host"], port=port,
+                username=entry["username"], password=how["password"], conn_timeout=20,
+                use_keys=keys, key_file=how["key_file"] if keys else None,
+                allow_agent=keys and not how["key_file"], ssh_config_file=how["ssh_config"],
+                # An unknown host key is refused; the keys come from the one file.
+                ssh_strict=how["known_hosts"] is not None,
+                alt_host_keys=how["known_hosts"] is not None,
+                alt_key_file=how["known_hosts"] or "")
             break
-        except (NetmikoBaseException, OSError) as error:
-            if attempt == core.ATTEMPTS - 1:
-                raise RuntimeError(f"Connection error to {router_name}: {error}") from error
+        except (NetmikoBaseException, OSError, paramiko.SSHException) as error:
+            unknown = "not found in known_hosts" in str(error)
+            if unknown or attempt == core.ATTEMPTS - 1:
+                why = core.UNKNOWN_HOST.format(host=entry["host"], port=port,
+                                               file=how["known_hosts"]) if unknown else error
+                raise RuntimeError(f"Connection error to {router_name}: {why}") from error
             time.sleep(core.PAUSE)
     try:
         out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=60)
         return out or "(no output)"
     finally:
         ssh.disconnect()
+
+
+FACTS = {
+    "iosxe": {"version": r"Cisco IOS XE Software, Version (\S+)",
+              "model": r"^[Cc]isco (\S+) \(.*\) processor",
+              "serial": r"Processor board ID (\S+)",
+              "hostname": r"^(\S+) uptime is ", "uptime": r" uptime is (.+)"},
+    "iosxr": {"version": r"Cisco IOS XR Software, Version (\S+)",
+              "model": r"^cisco (.+?) \(.*\) processor",
+              "serial": r"SN: (\S+)", "hostname": r"^hostname (\S+)",
+              "uptime": r" uptime is (.+)"},
+}
+FACTS_FROM = {"iosxe": ("show version",),
+              "iosxr": ("show version", "show inventory rack", "show running-config hostname")}
+
+
+def read_facts(platform_name, text):
+    """The facts in the output of the platform's show commands; "" for one not found."""
+    found = {}
+    for fact, pattern in FACTS[platform_name].items():
+        match = re.search(pattern, text, re.M)
+        found[fact] = match.group(1).strip() if match else ""
+    return found
+
+
+def facts(router_name):
+    """What the router is, read from its show commands."""
+    name = core.device(router_name)[0]["platform"]
+    return read_facts(name, "\n".join(command(router_name, each) for each in FACTS_FROM[name]))
+
+
+def state(router_name, filter_xml):
+    """Operational state over NETCONF: a <get> limited by a subtree filter."""
+    subtree = ("subtree", etree.tostring(core.parse(filter_xml, "filter_xml")).decode())
+    with core.netconf(router_name) as session:
+        try:
+            reply = session.get(filter=subtree).data_ele
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+    return etree.tostring(reply, pretty_print=True).decode()

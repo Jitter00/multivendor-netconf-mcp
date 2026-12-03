@@ -4,7 +4,7 @@
 
 ## How Junos behaved
 
-Found on vSRX, Junos 20.4R1:
+Found on vSRX, Junos 20.4R3:
 
 - **The rollback was a little late.** A 1-minute timer restored the configuration 64
   seconds after the commit.
@@ -29,6 +29,7 @@ Found on vSRX, Junos 20.4R1:
 ## Limits
 
 - Tried on one release, on virtual routers, with key login only.
+- The two lab routers were clones and showed the same host key.
 - `groups` and `apply-groups` are compared as they are written. What a group changes
   where it is applied does not show under the places it applies to.
 - `compare_rollback` compares the whole configuration: a filter is not applied to it.

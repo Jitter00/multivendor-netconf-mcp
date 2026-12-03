@@ -31,8 +31,20 @@ def pending(session, entry):
         text.startswith("commit confirmed, rollback in") for text in _texts(latest, "comment"))
 
 
+SET = ("set", "delete", "activate", "deactivate", "rename", "copy", "insert", "protect",
+       "unprotect", "annotate", "replace")
+
+
+def braces(config_text):
+    """Whether the text is configuration in braces and not lines of set commands: no
+    line of it starts with one of their words."""
+    lines = [line.split() for line in config_text.splitlines() if line.strip()]
+    return bool(lines) and not any(line[0] in SET for line in lines)
+
+
 def load(session, config_text, platform):
-    """Load a change into the candidate: XML, or lines of set commands."""
+    """Load a change into the candidate: XML, lines of set commands, or the configuration
+    in braces as `show configuration` prints it, which is merged."""
     if config_text.lstrip().startswith("<"):
         root = core.parse(config_text, "config_text")
         for element in root.iter():             # <configuration> is accepted without xmlns
@@ -43,8 +55,12 @@ def load(session, config_text, platform):
         session.edit_config(target="candidate",
                             config=core.config_element(etree.tostring(root).decode(), platform))
         return
-    load = etree.Element("load-configuration", action="set", format="text")
-    etree.SubElement(load, "configuration-set").text = config_text
+    if braces(config_text):
+        load = etree.Element("load-configuration", action="merge", format="text")
+        etree.SubElement(load, "configuration-text").text = config_text
+    else:
+        load = etree.Element("load-configuration", action="set", format="text")
+        etree.SubElement(load, "configuration-set").text = config_text
     reply = etree.fromstring(session.dispatch(load).xml.encode(), core.PARSER)
     errors = [" / ".join(_texts(error, "error-message") + _texts(error, "bad-element"))
               for error in reply.iter()
@@ -158,3 +174,20 @@ def config(router, filter_xml, format, rollback):
         except RPCError as error:
             return f"Error on {router}: {core.complaint(error)}"
     return "".join(reply.itertext()).strip("\n") or "(nothing differs)"
+
+
+def facts(router):
+    """What the router is: name, model, software, serial number and when it booted."""
+    with core.netconf(router) as session:
+        software = _reply(session, "<get-software-information/>")
+        chassis = _reply(session, "<get-chassis-inventory/>")
+        uptime = _reply(session, "<get-system-uptime-information/>")
+
+    def first(reply, name):
+        return next(iter(_texts(reply, name)), "")
+    return {"hostname": first(software, "host-name"), "model": first(software, "product-model"),
+            "version": first(software, "junos-version"),
+            "serial": first(chassis, "serial-number"),
+            "booted": next((first(element, "date-time") for element in uptime.iter()
+                            if isinstance(element.tag, str)
+                            and core.name(element) == "system-booted-time"), "")}

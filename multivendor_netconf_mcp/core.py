@@ -6,9 +6,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import paramiko
 from lxml import etree
 from ncclient import manager, xml_
 from ncclient.operations import RaiseMode, RPCError
+from ncclient.transport.errors import SSHUnknownHostError
 
 # ncclient logs every message it sends and receives, configuration included.
 logging.getLogger("ncclient").setLevel(logging.WARNING)
@@ -75,6 +77,8 @@ KEY_LEAF = re.compile(r"(^|-)(name|number|index|first)$|^id$|-address$")
 # IOS XR resets an SSH connection that follows another within about a second, unless
 # `ssh server rate-limit` is raised; this server opens one per call.
 ATTEMPTS, PAUSE = 4, 1.5
+# Where a router's host key is looked up, unless its entry names another file.
+KNOWN_HOSTS = "~/.ssh/known_hosts"
 PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False,
                          remove_comments=True, remove_pis=True, remove_blank_text=True)
 
@@ -95,20 +99,87 @@ def device(router):
     return entry, PLATFORMS[entry["platform"]]
 
 
+def login(router):
+    """How to log in to a router, from its entry in the device list: {"password": ...} or
+    {"key_file": ...}, or neither for the SSH agent and the user's own keys; "ssh_config"
+    where the entry names an OpenSSH configuration file; and "known_hosts", the file a
+    host key is looked up in (None: host keys are not checked)."""
+    entry, _ = device(router)
+    found = {"password": entry.get("password"), "key_file": None, "ssh_config": None}
+    if entry.get("password_env"):
+        if "password" in entry:
+            raise ValueError(f"Router {router} has both password and password_env.")
+        found["password"] = os.environ.get(entry["password_env"])
+        if not found["password"]:
+            raise ValueError(f"Router {router}: the environment variable "
+                             f"{entry['password_env']} (password_env) is not set.")
+    for field in ("key_file", "ssh_config"):
+        if entry.get(field):
+            found[field] = str(Path(entry[field]).expanduser())
+            if not Path(found[field]).is_file():
+                raise ValueError(f"Router {router}: {field} {found[field]} is not a file.")
+    if entry.get("host_key_check", True) is False:
+        found["known_hosts"] = None
+    else:
+        found["known_hosts"] = str(Path(entry.get("known_hosts") or KNOWN_HOSTS).expanduser())
+    return found
+
+
+def host_key(known_hosts, host, port):
+    """The key the known_hosts file holds for a host, in base64, or None. Of several, the
+    first of Ed25519, ECDSA and RSA: the session is then negotiated for that type."""
+    try:
+        keys = paramiko.HostKeys(known_hosts)
+    except OSError:
+        return None
+    found = {}
+    for name in (f"[{host}]:{port}", host):
+        for kind, key in (keys.lookup(name) or {}).items():
+            found.setdefault(kind, key.get_base64())
+    for kind in sorted(found, key=lambda kind: ("ed25519" not in kind, "ecdsa" not in kind)):
+        return found[kind]
+    return None
+
+
+UNKNOWN_HOST = ("the host key of {host} is not in {file}. Add it there after checking it "
+                "(`ssh-keyscan -p {port} {host}` prints it), or name another file "
+                'with "known_hosts" in the device list. In a lab, "host_key_check": false '
+                "turns the check off.")
+
+
 @contextmanager
 def netconf(router):
     entry, platform = device(router)
+    how = login(router)
+    port = entry.get("port", 830)
+    keys = not how["password"]
+    expected = None
+    if how["known_hosts"] is not None:
+        expected = host_key(how["known_hosts"], entry["host"], port)
+        if not expected:
+            raise RuntimeError(f"Connection error to {router}: " + UNKNOWN_HOST.format(
+                host=entry["host"], port=port, file=how["known_hosts"]))
     for attempt in range(ATTEMPTS):
         try:
             session = manager.connect(
-                host=entry["host"], port=entry.get("port", 830), username=entry["username"],
-                password=entry.get("password"), hostkey_verify=False, timeout=60,
-                # With a password, that login only; without one, the user's SSH keys.
-                allow_agent="password" not in entry, look_for_keys="password" not in entry,
+                host=entry["host"], port=port, username=entry["username"],
+                password=how["password"], timeout=60,
+                # The router has to show the key the known_hosts file holds for it.
+                hostkey_verify=expected is not None, hostkey_b64=expected,
+                # With a password, that login only; without one, SSH keys.
+                allow_agent=keys and not how["key_file"],
+                look_for_keys=keys and not how["key_file"],
+                key_filename=how["key_file"] if keys else None,
+                ssh_config=how["ssh_config"],
                 device_params={"name": platform["ncclient"]})
             if platform.get("junos"):           # Junos sends warnings as rpc-errors
                 session.raise_mode = RaiseMode.ERRORS
             break
+        except SSHUnknownHostError as error:    # trying again does not change the key
+            raise RuntimeError(
+                f"Connection error to {router}: {entry['host']} showed another host key "
+                f"than the one in {how['known_hosts']}. Somebody may be in the path, or "
+                f"the router's key was replaced: find out which before going on.") from error
         except Exception as error:  # noqa: BLE001  ncclient raises several unrelated types
             if attempt == ATTEMPTS - 1:
                 raise RuntimeError(f"Connection error to {router}: {error}") from error
