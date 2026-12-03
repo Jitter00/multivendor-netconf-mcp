@@ -67,8 +67,11 @@ configuration through several models, and the dry run compares one of them.
 
 ## Limits
 
-- The server passes any exec command to the router as it comes, including the ones above
-  that write files.
+- The server refuses a command with a pipe, which stops `| redirect`, `| tee`, `| append`
+  and `| file`. Any other exec command is passed to the router as it comes, including the
+  ones above that write files with no pipe.
+- `format` and `compare_rollback` are for Junos; these platforms give text from commands
+  and XML from `get_config`.
 - The IOS XE watchdog tells list entries apart by their first leaf, not by the model's
   keys.
 - `get_config` returns the configuration as the router holds it, password hashes included.
