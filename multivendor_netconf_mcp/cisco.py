@@ -1,0 +1,107 @@
+"""Cisco IOS XE and IOS XR: standard NETCONF with a candidate and a confirmed commit."""
+import time
+
+from ncclient.operations import RPCError
+from netmiko import ConnectHandler
+from netmiko.exceptions import NetmikoBaseException
+
+from . import core, diff, models, rollback
+
+
+def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
+    """A dry run, a commit, or a confirmed commit, through the candidate configuration.
+    `comment` is not passed on: these platforms have no place for it here."""
+    _, platform = core.device(router_name)
+    config = core.config_element(config_text, platform)
+    own = platform.get("own_rollback")
+    if own and rollback.record(router_name):
+        return (f"Error on {router_name}: an unconfirmed change is waiting for its timer or "
+                f"is being undone. Confirm it, or try again when it is gone.")
+    token = None
+    with core.netconf(router_name) as session:
+        try:
+            with session.locked("candidate"):
+                session.discard_changes()
+                try:
+                    session.edit_config(target="candidate", config=config,
+                                        error_option="rollback-on-error")
+                    session.validate(source="candidate")
+                    # Worked out under the lock for a commit as well: it is what this
+                    # commit changes, which a caller can hold against its dry run.
+                    before = core.read(session, "running", platform)
+                    listed = "\n".join(diff.changes(
+                        before, core.read(session, "candidate", platform), platform,
+                        models.lists(session, core.DEVICES[router_name]["platform"])))
+                    if dry_run:
+                        note = ("" if listed else
+                                " The configuration already holds this: nothing would change.")
+                        return (f"Dry run: validated by {router_name}.{note}\nChanges:\n{listed}")
+                    if confirm_timeout_secs > 0:
+                        if own:
+                            token = rollback.arm(router_name, config, before, confirm_timeout_secs)
+                        session.commit(confirmed=True, timeout=str(confirm_timeout_secs),
+                                       persist=core.PERSIST)
+                        token = None            # committed: the watchdog has work to do
+                        return (f"Configuration committed on {router_name}. The router "
+                                f"restores the previous configuration by itself in "
+                                f"{confirm_timeout_secs} seconds unless confirm_commit is called."
+                                f"\nChanges:\n{listed}")
+                    session.commit()
+                finally:
+                    session.discard_changes()
+                    if token:                   # the commit did not happen
+                        rollback.forget(router_name, token)
+            core.save(session, platform)
+            return f"Configuration committed on {router_name}.\nChanges:\n{listed}"
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+
+
+def _pending(session):
+    try:
+        session.validate(source="candidate")
+    except RPCError as error:
+        return error.tag == "in-use"
+    return False
+
+
+def confirm(router_name, comment):
+    """Make the pending confirmed commit permanent, and save it."""
+    _, platform = core.device(router_name)
+    record = rollback.record(router_name) if platform.get("own_rollback") else None
+    if platform.get("own_rollback") and (not record or time.time() >= record["deadline"]):
+        return (f"Error on {router_name}: no confirmed commit is pending. If its timer ran "
+                f"out, the previous configuration is restored.")
+    with core.netconf(router_name) as session:
+        try:
+            if platform.get("confirm_needs_check") and not _pending(session):
+                return (f"Error on {router_name}: no confirmed commit is pending. If its "
+                        f"timer ran out, the router has restored the previous configuration.")
+            session.commit(persist_id=core.PERSIST)
+            if record:
+                rollback.forget(router_name, record["token"])
+            core.save(session, platform)
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+    return f"Commit confirmed on {router_name}."
+
+
+def command(router_name, command):
+    """Run one exec command on the SSH command line."""
+    entry, platform = core.device(router_name)
+    for attempt in range(core.ATTEMPTS):
+        try:
+            ssh = ConnectHandler(device_type=platform["netmiko"], host=entry["host"],
+                                 port=entry.get("ssh_port", 22), username=entry["username"],
+                                 password=entry.get("password"), conn_timeout=20,
+                                 allow_agent="password" not in entry)
+            break
+        except (NetmikoBaseException, OSError) as error:
+            if attempt == core.ATTEMPTS - 1:
+                raise RuntimeError(f"Connection error to {router_name}: {error}") from error
+            time.sleep(core.PAUSE)
+    try:
+        out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=60)
+        return out or "(no output)"
+    finally:
+        ssh.disconnect()

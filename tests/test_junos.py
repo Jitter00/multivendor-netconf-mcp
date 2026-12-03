@@ -4,6 +4,8 @@ import re
 import pytest
 from lxml import etree
 
+from multivendor_netconf_mcp import core, diff, junos, models
+
 XNM = "http://xml.juniper.net/xnm/1.1/xnm"
 
 
@@ -38,8 +40,8 @@ RUNNING = ("<system><host-name>vsrx2</host-name><services><ssh>\n</ssh></service
 ])
 def test_the_change_list(server, old, new, expected):
     assert old in RUNNING
-    platform = server.PLATFORMS["junos"]
-    assert server.changes(reply(RUNNING), reply(RUNNING.replace(old, new)), platform) == expected
+    platform = core.PLATFORMS["junos"]
+    assert diff.changes(reply(RUNNING), reply(RUNNING.replace(old, new)), platform) == expected
 
 
 YANG = {
@@ -62,8 +64,8 @@ YANG = {
 
 
 def test_the_models_paths_are_kept_by_name_and_used(server):
-    platform = server.PLATFORMS["junos"]
-    lists = server.list_keys(YANG, platform["models"], local=True)
+    platform = core.PLATFORMS["junos"]
+    lists = models.list_keys(YANG, platform["models"], local=True)
     assert lists == {
         "/configuration/security/policies/policy": ["from-zone-name", "to-zone-name"],
         "/configuration/security/policies/policy/policy": ["name"]}
@@ -73,7 +75,7 @@ def test_the_models_paths_are_kept_by_name_and_used(server):
     new = reply("<security><policies>" + pair % "dmz" + pair % "untrust"
                 + "</policies></security>")
     where = "security policies policy[trust,dmz]"
-    assert server.changes(old, new, platform, lists) == [
+    assert diff.changes(old, new, platform, lists) == [
         f"+ {where} from-zone-name = trust", f"+ {where} to-zone-name = dmz",
         f"+ {where} policy[p] name = p"]
 
@@ -108,41 +110,41 @@ HISTORY = ("<rpc-reply><commit-information><commit-history><sequence-number>0"
 ])
 def test_a_pending_confirmed_commit_is_told_from_the_latest_entry(server, latest, entry, pending):
     session = Session({"get-commit-information": HISTORY % latest})
-    assert server._junos_pending(session, entry) is pending
+    assert junos.pending(session, entry) is pending
 
 
 def test_a_change_is_loaded_as_xml_or_as_set_lines(server):
-    platform = server.PLATFORMS["junos"]
+    platform = core.PLATFORMS["junos"]
     session = Session()
-    server._junos_load(session, "<configuration><system><services><telnet/></services>"
+    junos.load(session, "<configuration><system><services><telnet/></services>"
                                 "</system></configuration>", platform)
     sent = etree.fromstring(session.sent[0])
     assert [element.tag for element in sent.iter()][1:] == [
         f"{{{XNM}}}{name}" for name in ("configuration", "system", "services", "telnet")]
-    server._junos_load(session, 'set interfaces ge-0/0/0 description "a <b>"', platform)
+    junos.load(session, 'set interfaces ge-0/0/0 description "a <b>"', platform)
     assert session.sent[1] == ('<load-configuration action="set" format="text">'
                                '<configuration-set>set interfaces ge-0/0/0 description '
                                '"a &lt;b&gt;"</configuration-set></load-configuration>')
     with pytest.raises(ValueError):
-        server._junos_load(session, "<interfaces/>", platform)
+        junos.load(session, "<interfaces/>", platform)
     refusing = Session({"load-configuration": (
         "<rpc-reply><load-configuration-results><rpc-error><error-severity>error"
         "</error-severity><error-message>syntax error</error-message><bad-element>bogus"
         "</bad-element></rpc-error></load-configuration-results></rpc-reply>")})
     with pytest.raises(ValueError, match="syntax error / bogus"):
-        server._junos_load(refusing, "set bogus", platform)
+        junos.load(refusing, "set bogus", platform)
 
 
 def test_the_timer_is_in_whole_minutes_and_the_comment_goes_in_the_log(server):
     session = Session()
-    server._junos_commit(session, 2, "why")
-    server._junos_commit(session)
+    junos.commit(session, 2, "why")
+    junos.commit(session)
     assert session.sent == [
         "<commit-configuration><confirmed/><confirm-timeout>2</confirm-timeout><log>why</log>"
         "</commit-configuration>", "<commit-configuration/>"]
 
 
 def test_junos_modules_are_the_configuration_ones(server):
-    wanted = server.PLATFORMS["junos"]["models"]
+    wanted = core.PLATFORMS["junos"]["models"]
     assert wanted.search("junos-es-conf-interfaces") and wanted.search("junos-conf-root")
     assert not wanted.search("junos-es-rpc-bgp") and not re.search(wanted, "ietf-inet-types")

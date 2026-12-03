@@ -3,6 +3,8 @@ import re
 
 import pytest
 
+from multivendor_netconf_mcp import core, diff, models, rollback
+
 NATIVE = '<native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native">%s</native>'
 BGP = NATIVE % ('<router><bgp xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-bgp"><id>65001</id>'
                 "<neighbor><id>10.0.2.2</id><shutdown/></neighbor></bgp></router>")
@@ -48,8 +50,8 @@ RUNNING = reply(
 ])
 def test_the_servers_change_list(server, old, new, expected):
     assert old in RUNNING
-    platform = server.PLATFORMS["iosxe"]
-    assert server.changes(RUNNING, RUNNING.replace(old, new), platform) == expected
+    platform = core.PLATFORMS["iosxe"]
+    assert diff.changes(RUNNING, RUNNING.replace(old, new), platform) == expected
 
 
 ROUTE = ("<ip-route-interface-forwarding-list><prefix>10.77.0.0</prefix><mask>%s</mask>"
@@ -64,15 +66,15 @@ def routes(*masks):
 def test_entries_that_share_their_first_leaf_are_not_taken_for_one(server, new):
     """A static route is keyed by prefix and mask. Told apart by the prefix alone, a second
     route to it would be compared with itself and the new one not seen."""
-    platform = server.PLATFORMS["iosxe"]
+    platform = core.PLATFORMS["iosxe"]
     old = routes("255.255.0.0")
     where = "ip route ip-route-interface-forwarding-list[10.77.0.0]"
     lines = [f"+ {where} prefix = 10.77.0.0", f"+ {where} mask = 255.0.0.0",
              f"+ {where} fwd-list fwd = Null0"]
-    assert server.changes(old, routes(*new), platform) == lines
-    assert server.changes(routes(*new), old, platform) == [
+    assert diff.changes(old, routes(*new), platform) == lines
+    assert diff.changes(routes(*new), old, platform) == [
         line.replace("+", "-", 1) for line in lines]
-    assert server.changes(routes(*new), routes(*reversed(new)), platform) == []
+    assert diff.changes(routes(*new), routes(*reversed(new)), platform) == []
 
 
 YANG = {
@@ -114,7 +116,7 @@ IOS, IOSBGP = (f"{{http://cisco.com/ns/yang/Cisco-IOS-XE-{name}}}" for name in (
 
 @pytest.fixture(scope="module")
 def lists(server):
-    return server.list_keys(YANG, re.compile(r"^lab-(?!types)"))
+    return models.list_keys(YANG, re.compile(r"^lab-(?!types)"))
 
 
 def test_list_keys_come_from_the_model(lists):
@@ -130,42 +132,42 @@ def test_list_keys_come_from_the_model(lists):
 
 def test_modules_that_cannot_be_read_are_an_error(server):
     with pytest.raises(ValueError):
-        server.list_keys({"lab-native": YANG["lab-native"]}, re.compile("^lab-native"))
+        models.list_keys({"lab-native": YANG["lab-native"]}, re.compile("^lab-native"))
 
 
 def test_with_the_model_an_entry_is_named_by_all_its_keys(server, lists):
-    platform = server.PLATFORMS["iosxe"]
+    platform = core.PLATFORMS["iosxe"]
     where = "ip route ip-route-interface-forwarding-list"
-    assert server.changes(routes("255.255.0.0"), routes("255.0.0.0", "255.255.0.0"),
+    assert diff.changes(routes("255.255.0.0"), routes("255.0.0.0", "255.255.0.0"),
                           platform, lists) == [
         f"+ {where}[10.77.0.0,255.0.0.0] prefix = 10.77.0.0",
         f"+ {where}[10.77.0.0,255.0.0.0] mask = 255.0.0.0",
         f"+ {where}[10.77.0.0,255.0.0.0] fwd-list[Null0] fwd = Null0"]
     # One of two routes to a prefix changes: only what changed in it is listed.
     both = routes("255.0.0.0", "255.255.0.0")
-    lines = server.changes(both, both.replace("Null0", "Null1", 1), platform, lists)
+    lines = diff.changes(both, both.replace("Null0", "Null1", 1), platform, lists)
     assert lines == [f"- {where}[10.77.0.0,255.0.0.0] fwd-list[Null0] fwd = Null0",
                      f"+ {where}[10.77.0.0,255.0.0.0] fwd-list[Null1] fwd = Null1"]
     # The lists the lab's tests know keep their names.
-    assert server.changes(RUNNING, RUNNING.replace(
+    assert diff.changes(RUNNING, RUNNING.replace(
         "<remote-as>65002</remote-as></neighbor>",
         "<remote-as>65002</remote-as><shutdown/></neighbor>"), platform, lists) == [BGP_DIFF]
 
 
 def test_what_the_model_does_not_hold_is_still_named_by_its_first_leaf(server, lists):
     """A management interface without its name in the line would not be seen as one."""
-    platform = server.PLATFORMS["iosxe"]
+    platform = core.PLATFORMS["iosxe"]
     old = "<GigabitEthernet><name>2</name></GigabitEthernet>"
     new = "<GigabitEthernet><name>2</name><description>to xe2</description></GigabitEthernet>"
-    assert server.changes(RUNNING, RUNNING.replace(old, new), platform, lists) == [DESC_DIFF]
+    assert diff.changes(RUNNING, RUNNING.replace(old, new), platform, lists) == [DESC_DIFF]
 
 
 def test_a_key_or_a_value_cannot_write_a_line_of_its_own(server):
-    platform = server.PLATFORMS["iosxe"]
+    platform = core.PLATFORMS["iosxe"]
     hostile = ("<interface><GigabitEthernet><name>5] description = x</name><shutdown/>"
                "<description>a&#10;+ interface Loopback[0] description = b\\</description>"
                "</GigabitEthernet></interface>")
-    lines = server.changes(reply(""), reply(hostile), platform)
+    lines = diff.changes(reply(""), reply(hostile), platform)
     assert lines == [
         "+ interface GigabitEthernet[5\\] description = x] name = 5] description = x",
         "+ interface GigabitEthernet[5\\] description = x] shutdown",
@@ -174,12 +176,12 @@ def test_a_key_or_a_value_cannot_write_a_line_of_its_own(server):
 
 
 def test_a_change_has_to_be_written_in_the_model_that_is_compared(server):
-    platform = server.PLATFORMS["iosxe"]
+    platform = core.PLATFORMS["iosxe"]
     for text in ('<interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>', "not xml",
                  "<config/>", '<!DOCTYPE x [<!ENTITY a "b">]>' + DESC):
         with pytest.raises(ValueError):
-            server.config_element(text, platform)
-    assert len(server.config_element(DESC, platform)) == 1
+            core.config_element(text, platform)
+    assert len(core.config_element(DESC, platform)) == 1
 
 
 # The server's own rollback: IOS XE 17.13 leaves an unconfirmed BGP change in place.
@@ -189,8 +191,8 @@ OP = "{urn:ietf:params:xml:ns:netconf:base:1.0}operation"
 
 
 def restore(server, now, touched):
-    return server.restore_config(RUNNING, now, [NS + t for t in touched],
-                                 server.PLATFORMS["iosxe"])
+    return rollback.restore_config(RUNNING, now, [NS + t for t in touched],
+                                 core.PLATFORMS["iosxe"])
 
 
 def test_restore_is_nothing_when_the_router_rolled_back_itself(server):
@@ -232,15 +234,15 @@ def test_restore_removes_a_part_that_did_not_exist(server):
 
 def test_a_timed_commit_is_recorded_and_refuses_a_second(server, tmp_path, monkeypatch):
     monkeypatch.setenv("NETCONF_MCP_STATE", str(tmp_path))
-    monkeypatch.setattr(server.subprocess, "Popen", lambda *a, **k: None)
-    monkeypatch.setitem(server.DEVICES, "xe1", {"platform": "iosxe"})
-    config = server.config_element(BGP, server.PLATFORMS["iosxe"])
-    token = server._arm("xe1", config, RUNNING, 60)
-    record = server._record("xe1")
+    monkeypatch.setattr(rollback.subprocess, "Popen", lambda *a, **k: None)
+    monkeypatch.setitem(core.DEVICES, "xe1", {"platform": "iosxe"})
+    config = core.config_element(BGP, core.PLATFORMS["iosxe"])
+    token = rollback.arm("xe1", config, RUNNING, 60)
+    record = rollback.record("xe1")
     assert record["touched"] == [NS + "router"] and record["before"] == RUNNING
     assert "unconfirmed change" in server.load_and_commit_config("xe1", BGP, dry_run=True)
-    server._forget("xe1", "another-token")
-    assert server._record("xe1") is not None
-    server._forget("xe1", token)
-    assert server._record("xe1") is None
+    rollback.forget("xe1", "another-token")
+    assert rollback.record("xe1") is not None
+    rollback.forget("xe1", token)
+    assert rollback.record("xe1") is None
     assert "no confirmed commit is pending" in server.confirm_commit("xe1")
