@@ -1,6 +1,8 @@
 """IOS XR: the change list reads the unified models."""
 import pytest
 
+from multivendor_netconf_mcp import core, diff
+
 IFACES = '<interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XR-um-interface-cfg">%s</interfaces>'
 BGP = ('<router xmlns="http://cisco.com/ns/yang/Cisco-IOS-XR-um-router-bgp-cfg"><bgp><as>'
        "<as-number>65001</as-number><neighbors><neighbor><neighbor-address>10.0.3.2"
@@ -31,16 +33,16 @@ def reply(description="", host="xr1"):
 
 
 def test_the_servers_change_list_reads_the_unified_models_only(server):
-    platform = server.PLATFORMS["iosxr"]
-    assert server.changes(reply(), reply("<description>to xr2</description>"), platform) == [DESC_DIFF]
-    assert server.changes(reply(), reply(host="other"), platform) == [
+    platform = core.PLATFORMS["iosxr"]
+    assert diff.changes(reply(), reply("<description>to xr2</description>"), platform) == [DESC_DIFF]
+    assert diff.changes(reply(), reply(host="other"), platform) == [
         "- hostname system-network-name = xr1", "+ hostname system-network-name = other"]
-    assert server.changes(reply(), reply(), platform) == []
+    assert diff.changes(reply(), reply(), platform) == []
 
 
 def test_a_change_has_to_be_written_in_the_unified_models(server):
-    platform = server.PLATFORMS["iosxr"]
+    platform = core.PLATFORMS["iosxr"]
     for text in (LEGACY % "<shutdown/>", "not xml", "<config/>"):
         with pytest.raises(ValueError):
-            server.config_element(text, platform)
-    assert len(server.config_element(DESC, platform)) == 1
+            core.config_element(text, platform)
+    assert len(core.config_element(DESC, platform)) == 1
