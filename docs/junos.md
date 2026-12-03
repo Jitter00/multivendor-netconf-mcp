@@ -32,4 +32,6 @@ Found on vSRX, Junos 20.4R1:
 - `groups` and `apply-groups` are compared as they are written. What a group changes
   where it is applied does not show under the places it applies to.
 - `compare_rollback` compares the whole configuration: a filter is not applied to it.
+  A confirm is itself a commit, so right after one, rollback 1 shows no difference and
+  rollback 2 is the configuration before the change.
 - A command's `xml` and `json` output is filtered by line like any other.

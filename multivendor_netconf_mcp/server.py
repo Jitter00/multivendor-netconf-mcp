@@ -76,7 +76,9 @@ def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
 
     On Junos only: format="set" gives it as set commands and format="text" in braces;
     compare_rollback=N gives what differs from rollback N (1 is the configuration before
-    the last commit), as the router's text diff of the whole configuration."""
+    the last commit), as the router's text diff of the whole configuration. Confirming a
+    confirmed commit is itself a commit that changes nothing: right after a confirm,
+    rollback 1 shows no difference and rollback 2 is the configuration before the change."""
     entry, platform = core.device(router_name)
     if format not in ("xml", "set", "text"):
         return f"Error: format is xml, set or text, not {format!r}."
