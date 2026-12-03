@@ -128,13 +128,33 @@ def confirm(router, comment):
     return f"Commit confirmed on {router}."
 
 
-def command(router, command):
+def command(router, command, format="text"):
     """Run one exec command. Junos takes it over NETCONF too."""
-    ask = etree.Element("command", format="text")
+    ask = etree.Element("command", format=format)
     ask.text = command
     with core.netconf(router) as session:
         try:
             reply = etree.fromstring(session.dispatch(ask).xml.encode(), core.PARSER)
         except RPCError as error:
             return f"Error on {router}: {core.complaint(error)}"
+    if format == "xml":
+        return "".join(etree.tostring(child, pretty_print=True).decode()
+                       for child in reply) or "(no output)"
     return "".join(reply.itertext()).strip("\n") or "(no output)"
+
+
+def config(router, filter_xml, format, rollback):
+    """The committed configuration as set commands or in braces, or the router's text diff
+    against one of its rollbacks."""
+    ask = etree.Element("get-configuration", database="committed", format=format)
+    if rollback >= 0:
+        ask = etree.Element("get-configuration", compare="rollback", rollback=str(rollback),
+                            format="text")
+    elif filter_xml.strip():
+        ask.append(core.parse(filter_xml, "filter_xml"))
+    with core.netconf(router) as session:
+        try:
+            reply = etree.fromstring(session.dispatch(ask).xml.encode(), core.PARSER)
+        except RPCError as error:
+            return f"Error on {router}: {core.complaint(error)}"
+    return "".join(reply.itertext()).strip("\n") or "(nothing differs)"

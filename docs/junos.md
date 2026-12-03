@@ -14,6 +14,8 @@ Found on vSRX, Junos 20.4R1:
 - **Most pipes are dropped without a word.** `show bgp summary | match Establ` returned the
   whole summary, and so did `count`, `except`, `find`, `last`, `trim` and `no-more`.
   `| display set` and `| compare rollback 1` on `show configuration` did what they say.
+  The server therefore refuses every pipe and filters the output itself; `get_config` has
+  `format` and `compare_rollback` for the two that worked.
 - **Nothing in the commit history marks a pending confirmed commit** on this release. It is
   told by its comment ("commit confirmed, rollback in ..."), which holds only because
   confirming or rolling back adds a history entry.
@@ -29,5 +31,5 @@ Found on vSRX, Junos 20.4R1:
 - Tried on one release, on virtual routers, with key login only.
 - `groups` and `apply-groups` are compared as they are written. What a group changes
   where it is applied does not show under the places it applies to.
-- Of the pipes, only `display` and `compare` do anything; the rest are dropped by the
-  router without a word.
+- `compare_rollback` compares the whole configuration: a filter is not applied to it.
+- A command's `xml` and `json` output is filtered by line like any other.
