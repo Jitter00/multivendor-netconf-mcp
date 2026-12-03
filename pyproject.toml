@@ -1,0 +1,30 @@
+[project]
+name = "multivendor-netconf-mcp"
+version = "0.1.0"
+description = "An MCP server for routers over NETCONF (Junos, IOS XE, IOS XR): router-checked dry runs, changes as model paths, confirmed commits"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["mcp>=1.12,<2", "ncclient>=0.6.15", "netmiko>=4.3,<5", "pyang>=2.6,<3"]
+
+[project.scripts]
+multivendor-netconf-mcp = "multivendor_netconf_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.17"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_iosxe.py" = ["E501"]
+"tests/test_iosxr.py" = ["E501"]

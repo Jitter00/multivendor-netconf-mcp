@@ -1,0 +1,4 @@
+{
+  "vsrx1": {"host": "192.0.2.11", "platform": "junos", "username": "netconf"},
+  "vsrx2": {"host": "192.0.2.12", "platform": "junos", "username": "netconf"}
+}
