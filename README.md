@@ -33,7 +33,7 @@ They were seen at commit `2fb721a` of junos-mcp-server, against vSRX on Junos 20
 | | junos-mcp-server | multivendor-netconf-mcp |
 |---|---|---|
 | What a dry run returns | The text of `show \| compare`. A program has to parse indentation, braces and quoted names to know what changed. | One line per changed leaf, as its path with list keys: `+ interfaces interface[ge-0/0/0] description = to vsrx1`. The same lines whether the change was written as XML or as set commands. |
-| Pipes in a show command | Passed to the router, which honours `display` and `compare` and drops `match`, `except`, `count`, `last` and the rest without saying so. The agent gets the whole output. (PyEZ's `cli()` documents this.) | The same call underneath, so the same limit today. The tool's description says so. Filtering in the server is planned. |
+| Pipes in a show command | Passed to the router, which honours `display` and `compare` and drops `match`, `except`, `count`, `last` and the rest without saying so. The agent gets the whole output. (PyEZ's `cli()` documents this.) | Refused, with the reason. The server filters the output itself: `include`, `exclude`, `head`, `tail` and `count` parameters, the same on every platform. |
 | A confirmed commit that is still pending | Told by `<commit-confirmed>` in the commit history, which Junos 20.4 does not have. On that release a pending commit is not seen without a patch. | Told the same way, with a documented fallback for releases without the element (`"legacy_pending": true`). |
 | Vendors | Junos. | Junos, Cisco IOS XE and Cisco IOS XR, with the same tools and the same change lines. |
 
@@ -95,8 +95,8 @@ software upgrade. The second command is the MCP server, on stdio. For an MCP cli
 | Tool | What it does |
 |---|---|
 | `get_router_list` | the routers in `devices.json` |
-| `get_config` | the configuration as XML, whole or limited by a subtree filter |
-| `execute_command` | one exec command, for example `show bgp summary` |
+| `get_config` | the configuration as XML, whole or limited by a subtree filter. On Junos also as set commands or in braces (`format`), or as the diff against a rollback (`compare_rollback`) |
+| `execute_command` | one exec command, for example `show bgp summary`, with the output filtered by the server. On Junos also as XML or JSON (`format`) |
 | `load_and_commit_config` | a dry run, a commit, or a commit the router undoes unless confirmed |
 | `confirm_commit` | makes a pending confirmed commit permanent |
 
@@ -107,6 +107,18 @@ commands (on the Cisco platforms, XML in the router's own model):
     delete protocols bgp group EBGP neighbor 10.0.1.1 shutdown
     deactivate interfaces lo0 unit 0 family inet address 10.255.0.2/32
 
+A command may not hold a pipe. In its place:
+
+    execute_command(router_name="vsrx1", command="show bgp summary", include="establ")
+    execute_command(router_name="vsrx1", command="show interfaces terse", exclude="down", count=true)
+    execute_command(router_name="vsrx1", command="show log messages", tail=20)
+
+`include` and `exclude` are regular expressions and ignore case; then `head` or `tail`
+keep that many lines, or `count` gives their number. The router sends the whole output
+and the server cuts it down, so a filter saves the agent's reading, not the router's work.
+
+For a change:
+
 - `dry_run=true` loads it, has the router check it, returns what would change and discards
   it.
 - `confirm_timeout_secs` makes it a confirmed commit. Junos counts in minutes, so give
@@ -115,8 +127,8 @@ commands (on the Cisco platforms, XML in the router's own model):
 
 ## Limits
 
-- **No rules.** Any change the login may make is committed, and any exec command is passed
-  to the router as it comes, `request system reboot` included. Give the login a Junos class
+- **No rules.** Any change the login may make is committed, and any exec command without
+  a pipe is passed to the router as it comes, `request system reboot` included. Give the login a Junos class
   that fits, and put a policy in front: [Holddown](https://github.com/Jitter00/holddown)
   has adapters for this server (`junos_netconf`, `iosxe`, `iosxr`).
 - **One release per platform, on virtual routers.** Nothing else was tried.

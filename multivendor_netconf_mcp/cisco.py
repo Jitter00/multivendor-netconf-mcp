@@ -86,7 +86,7 @@ def confirm(router_name, comment):
     return f"Commit confirmed on {router_name}."
 
 
-def command(router_name, command):
+def command(router_name, command, format="text"):
     """Run one exec command on the SSH command line."""
     entry, platform = core.device(router_name)
     for attempt in range(core.ATTEMPTS):

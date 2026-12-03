@@ -44,7 +44,7 @@ import os
 from lxml import etree
 from mcp.server.fastmcp import FastMCP
 
-from . import cisco, core, junos, models, rollback
+from . import cisco, core, filters, junos, models, rollback
 
 mcp = FastMCP("netconf")
 DRIVERS = {"junos": junos, "iosxe": cisco, "iosxr": cisco}
@@ -63,15 +63,30 @@ def get_router_list() -> str:
 
 
 @mcp.tool()
-def get_config(router_name: str, filter_xml: str = "") -> str:
+def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
+               compare_rollback: int = -1) -> str:
     """Show the running configuration as XML. `filter_xml` is a NETCONF subtree filter that
     limits it, for example
+    on Junos: <configuration><interfaces/></configuration>
     on IOS XE: <native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"><interface/></native>
     on IOS XR: <interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XR-um-interface-cfg"/>
     Without one, the whole configuration is returned; on IOS XR that shows every setting
     twice, and the Cisco-IOS-XR-um-* elements are the ones to use. Read the part you mean to
-    change first: the change has to use the same element names."""
-    _, platform = core.device(router_name)
+    change first: the change has to use the same element names.
+
+    On Junos only: format="set" gives it as set commands and format="text" in braces;
+    compare_rollback=N gives what differs from rollback N (1 is the configuration before
+    the last commit), as the router's text diff of the whole configuration. Confirming a
+    confirmed commit is itself a commit that changes nothing: right after a confirm,
+    rollback 1 shows no difference and rollback 2 is the configuration before the change."""
+    entry, platform = core.device(router_name)
+    if format not in ("xml", "set", "text"):
+        return f"Error: format is xml, set or text, not {format!r}."
+    if entry["platform"] == "junos" and (format != "xml" or compare_rollback >= 0):
+        return junos.config(router_name, filter_xml, format, compare_rollback)
+    if format != "xml" or compare_rollback >= 0:
+        return (f"Error on {router_name}: format and compare_rollback are for Junos. This "
+                f"platform gives its configuration as XML.")
     subtree = ("subtree", etree.tostring(core.parse(filter_xml, "filter_xml")).decode()) \
         if filter_xml.strip() else core.model_filter(platform)
     with core.netconf(router_name) as session:
@@ -84,15 +99,37 @@ def get_config(router_name: str, filter_xml: str = "") -> str:
 
 
 @mcp.tool()
-def execute_command(router_name: str, command: str) -> str:
+def execute_command(router_name: str, command: str, include: str = "", exclude: str = "",
+                    head: int = 0, tail: int = 0, count: bool = False,
+                    format: str = "text") -> str:
     """Run one exec command on a router's command line and return its output, for example
     'show interfaces description', or for BGP 'show ip bgp summary' on IOS XE and
     'show bgp summary' on IOS XR and Junos.
 
-    On Junos the command goes over NETCONF, where the router honours `| display ...` and
-    `| compare ...` and ignores any other pipe (match, except, count, last, ...) without
-    saying so: leave those out and filter the output yourself."""
-    return driver(router_name).command(router_name, command)
+    Pipes (`|`) are not accepted on any platform: the server filters the output itself, the
+    same way everywhere.
+    include / exclude: keep the lines that match / do not match a regular expression
+        (case ignored), as `| match` or `| include` and `| except` or `| exclude` would.
+    head / tail: only the first / last that many lines of what is left.
+    count=true: only how many lines are left.
+    format: on Junos "xml" or "json" gives the command's structured output; "text" is what
+        the command line prints. The Cisco platforms give text only.
+    For the configuration use get_config, not a show command."""
+    entry, _ = core.device(router_name)
+    if filters.piped(command):
+        return f"Error: {filters.REFUSAL}"
+    if format not in ("text", "xml", "json"):
+        return f"Error: format is text, xml or json, not {format!r}."
+    if format != "text" and entry["platform"] != "junos":
+        return f"Error on {router_name}: this platform gives command output as text only."
+    try:
+        filters.shape("", include, exclude, head, tail, count)     # refuse before running
+    except ValueError as error:
+        return f"Error: {error}."
+    out = driver(router_name).command(router_name, command, format)
+    if out.startswith(f"Error on {router_name}: "):
+        return out
+    return filters.shape(out, include, exclude, head, tail, count)
 
 
 @mcp.tool()
