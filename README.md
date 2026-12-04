@@ -108,6 +108,10 @@ added first: `ssh-keyscan -p 830 192.0.2.11` prints its key; check it against th
 the router itself shows on its console, then append it to the file. A key stored for the plain address, as `ssh` does for port 22, is accepted for the
 NETCONF port too.
 
+A router can have keys of several types, and shows one of them. If the file holds only
+another type, the server says so and connects once that key is added: `ssh-keyscan`
+prints every type, so add all its lines. IOS XE has an RSA key only.
+
 ### Read-only
 
     uv run multivendor-netconf-mcp -f devices.json --read-only

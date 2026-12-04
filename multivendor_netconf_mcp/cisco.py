@@ -108,11 +108,12 @@ def command(router_name, command, format="text"):
                 alt_key_file=how["known_hosts"] or "")
             break
         except (NetmikoBaseException, OSError, paramiko.SSHException) as error:
-            unknown = "not found in known_hosts" in str(error)
-            if unknown or attempt == core.ATTEMPTS - 1:
-                why = core.UNKNOWN_HOST.format(host=entry["host"], port=port,
-                                               file=how["known_hosts"]) if unknown else error
-                raise RuntimeError(f"Connection error to {router_name}: {why}") from error
+            where = {"host": entry["host"], "port": port, "file": how["known_hosts"]}
+            why = (core.UNKNOWN_HOST if "not found in known_hosts" in str(error) else
+                   core.OTHER_KEY if "does not match" in str(error) else "")
+            if why or attempt == core.ATTEMPTS - 1:     # trying again does not change a key
+                raise RuntimeError(f"Connection error to {router_name}: "
+                                   f"{why.format(**where) or error}") from error
             time.sleep(core.PAUSE)
     try:
         out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=60)
@@ -128,11 +129,12 @@ FACTS = {
               "hostname": r"^(\S+) uptime is ", "uptime": r" uptime is (.+)"},
     "iosxr": {"version": r"Cisco IOS XR Software, Version (\S+)",
               "model": r"^cisco (.+?) \(.*\) processor",
-              "serial": r"SN: (\S+)", "hostname": r"^hostname (\S+)",
+              # the chassis, among the cards and ports of `show inventory`
+              "serial": r'^NAME: "Rack 0".*\n.*SN: (\S+)', "hostname": r"^hostname (\S+)",
               "uptime": r" uptime is (.+)"},
 }
 FACTS_FROM = {"iosxe": ("show version",),
-              "iosxr": ("show version", "show inventory rack", "show running-config hostname")}
+              "iosxr": ("show version", "show inventory", "show running-config hostname")}
 
 
 def read_facts(platform_name, text):

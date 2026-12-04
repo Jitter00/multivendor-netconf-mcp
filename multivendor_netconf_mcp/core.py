@@ -8,9 +8,8 @@ from pathlib import Path
 
 import paramiko
 from lxml import etree
-from ncclient import manager, xml_
+from ncclient import manager, transport, xml_
 from ncclient.operations import RaiseMode, RPCError
-from ncclient.transport.errors import SSHUnknownHostError
 
 # ncclient logs every message it sends and receives, configuration included.
 logging.getLogger("ncclient").setLevel(logging.WARNING)
@@ -125,26 +124,69 @@ def login(router):
     return found
 
 
-def host_key(known_hosts, host, port):
-    """The key the known_hosts file holds for a host, in base64, or None. Of several, the
-    first of Ed25519, ECDSA and RSA: the session is then negotiated for that type."""
+def host_keys(known_hosts, host, port):
+    """The keys the known_hosts file holds for a host: {key type: key}."""
     try:
         keys = paramiko.HostKeys(known_hosts)
     except OSError:
-        return None
+        return {}
     found = {}
     for name in (f"[{host}]:{port}", host):
         for kind, key in (keys.lookup(name) or {}).items():
-            found.setdefault(kind, key.get_base64())
-    for kind in sorted(found, key=lambda kind: ("ed25519" not in kind, "ecdsa" not in kind)):
-        return found[kind]
-    return None
+            found.setdefault(kind, key)
+    return found
 
 
 UNKNOWN_HOST = ("the host key of {host} is not in {file}. Add it there after checking it "
                 "(`ssh-keyscan -p {port} {host}` prints it), or name another file "
                 'with "known_hosts" in the device list. In a lab, "host_key_check": false '
                 "turns the check off.")
+OTHER_KEY = ("{host} showed another host key than the one in {file}. Somebody may be in the "
+             "path, or the router's key was replaced: find out which before going on.")
+OTHER_TYPE = ("{host} showed a host key of type {shown}, and {file} holds only {held} for "
+              "it. Add that key after checking it (`ssh-keyscan -p {port} {host}` prints "
+              "every type).")
+
+
+class HostKeyRefused(Exception):
+    """The router's host key is not the one expected. Trying again does not change it."""
+
+
+def connect(entry, platform, how, port, known):
+    """A NETCONF session. ncclient's own connect is not used: for the Cisco platforms it
+    accepts any host key, whatever it is told. Here the router's key is compared with
+    `known`, the keys of the known_hosts file, before the login is sent; None for no check."""
+    handler = manager.make_device_handler({"name": platform["ncclient"]})
+    session = transport.SSHSession(handler)
+    # The keys come from the one file, not from the user's default known_hosts as well.
+    session.load_known_hosts = lambda filename=None: None
+
+    def check(host, fingerprint):
+        shown = session._transport.get_remote_server_key()
+        mine = known.get(shown.get_name())
+        if mine is not None and mine.asbytes() == shown.asbytes():
+            return True
+        text = OTHER_KEY if mine is not None else OTHER_TYPE
+        raise HostKeyRefused(text.format(
+            host=host, port=port, file=how["known_hosts"], shown=shown.get_name(),
+            held=", ".join(sorted(known))))
+
+    keys = not how["password"]
+    try:
+        session.connect(
+            host=entry["host"], port=port, username=entry["username"],
+            password=how["password"], timeout=60,
+            hostkey_verify=known is not None, unknown_host_cb=check,
+            # With a password, that login only; without one, SSH keys.
+            allow_agent=keys and not how["key_file"],
+            look_for_keys=keys and not how["key_file"],
+            key_filename=how["key_file"] if keys else None,
+            ssh_config=how["ssh_config"])
+    except BaseException:
+        if session.transport:
+            session.close()
+        raise
+    return manager.Manager(session, handler, timeout=60)
 
 
 @contextmanager
@@ -152,34 +194,20 @@ def netconf(router):
     entry, platform = device(router)
     how = login(router)
     port = entry.get("port", 830)
-    keys = not how["password"]
-    expected = None
+    known = None
     if how["known_hosts"] is not None:
-        expected = host_key(how["known_hosts"], entry["host"], port)
-        if not expected:
+        known = host_keys(how["known_hosts"], entry["host"], port)
+        if not known:
             raise RuntimeError(f"Connection error to {router}: " + UNKNOWN_HOST.format(
                 host=entry["host"], port=port, file=how["known_hosts"]))
     for attempt in range(ATTEMPTS):
         try:
-            session = manager.connect(
-                host=entry["host"], port=port, username=entry["username"],
-                password=how["password"], timeout=60,
-                # The router has to show the key the known_hosts file holds for it.
-                hostkey_verify=expected is not None, hostkey_b64=expected,
-                # With a password, that login only; without one, SSH keys.
-                allow_agent=keys and not how["key_file"],
-                look_for_keys=keys and not how["key_file"],
-                key_filename=how["key_file"] if keys else None,
-                ssh_config=how["ssh_config"],
-                device_params={"name": platform["ncclient"]})
+            session = connect(entry, platform, how, port, known)
             if platform.get("junos"):           # Junos sends warnings as rpc-errors
                 session.raise_mode = RaiseMode.ERRORS
             break
-        except SSHUnknownHostError as error:    # trying again does not change the key
-            raise RuntimeError(
-                f"Connection error to {router}: {entry['host']} showed another host key "
-                f"than the one in {how['known_hosts']}. Somebody may be in the path, or "
-                f"the router's key was replaced: find out which before going on.") from error
+        except HostKeyRefused as error:
+            raise RuntimeError(f"Connection error to {router}: {error}") from error
         except Exception as error:  # noqa: BLE001  ncclient raises several unrelated types
             if attempt == ATTEMPTS - 1:
                 raise RuntimeError(f"Connection error to {router}: {error}") from error

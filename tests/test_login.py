@@ -49,47 +49,105 @@ def line(host, key):
     return f"{host} {key.get_name()} {key.get_base64()}\n"
 
 
-def test_the_key_is_the_one_the_file_holds_for_the_host_and_port(tmp_path):
+def test_the_keys_are_the_ones_the_file_holds_for_the_host_and_port(tmp_path):
     rsa, ed = paramiko.RSAKey.generate(2048), paramiko.ECDSAKey.generate()
     file = tmp_path / "kh"
     file.write_text(line("192.0.2.1", rsa) + line("[192.0.2.2]:830", ed)
                     + line("192.0.2.3", rsa) + line("192.0.2.3", ed))
-    assert core.host_key(str(file), "192.0.2.1", 830) == rsa.get_base64()   # as ssh stores it
-    assert core.host_key(str(file), "192.0.2.2", 830) == ed.get_base64()
-    assert core.host_key(str(file), "192.0.2.2", 22) is None
-    assert core.host_key(str(file), "192.0.2.3", 830) == ed.get_base64()    # ECDSA before RSA
-    assert core.host_key(str(file), "192.0.2.9", 830) is None
-    assert core.host_key(str(tmp_path / "missing"), "192.0.2.1", 830) is None
+
+    def held(host, port, file=file):
+        return {kind: key.get_base64() for kind, key in
+                core.host_keys(str(file), host, port).items()}
+
+    assert held("192.0.2.1", 830) == {"ssh-rsa": rsa.get_base64()}      # as ssh stores it
+    assert held("192.0.2.2", 830) == {ed.get_name(): ed.get_base64()}
+    assert held("192.0.2.2", 22) == {}
+    assert held("192.0.2.3", 830) == {"ssh-rsa": rsa.get_base64(), ed.get_name(): ed.get_base64()}
+    assert held("192.0.2.9", 830) == {}
+    assert held("192.0.2.1", 830, tmp_path / "missing") == {}
 
 
-def test_an_unknown_router_is_refused_before_anything_is_sent(routers, tmp_path, monkeypatch):
-    (tmp_path / "kh").write_text("")
-    monkeypatch.setattr(core.manager, "connect",
-                        lambda **kw: pytest.fail("connected to an unknown host"))
-    with pytest.raises(RuntimeError, match="host key of 192.0.2.1 is not in"):
-        with core.netconf(routers("r", known_hosts=str(tmp_path / "kh"))):
+class Session:
+    """ncclient's SSH session, as far as core.connect uses it: it shows the server's key
+    to the check it was given and takes the login only if the check lets it."""
+    shows, seen = None, {}
+    transport = None
+
+    def __init__(self, handler):
+        self._transport = self
+
+    def get_remote_server_key(self):
+        return Session.shows
+
+    def connect(self, **kw):
+        Session.seen = dict(kw, logged_in=False)
+        if kw["hostkey_verify"] and not kw["unknown_host_cb"](kw["host"], "fingerprint"):
+            raise AssertionError("the check has to accept or raise")
+        Session.seen["logged_in"] = True
+
+
+@pytest.fixture
+def ssh(monkeypatch):
+    class Manager:
+        def __init__(self, session, handler, timeout):
             pass
 
-
-def test_the_session_is_asked_for_that_key_and_that_login(routers, tmp_path, monkeypatch):
-    key = paramiko.ECDSAKey.generate()
-    (tmp_path / "kh").write_text(line("192.0.2.1", key))
-    seen = {}
-
-    class Session:
         def close_session(self):
             pass
 
-    monkeypatch.setattr(core.manager, "connect", lambda **kw: seen.update(kw) or Session())
+    monkeypatch.setattr(core.transport, "SSHSession", Session)
+    monkeypatch.setattr(core.manager, "Manager", Manager)
+    monkeypatch.setattr(core, "PAUSE", 0)
+    Session.shows, Session.seen = None, {}
+    return Session
+
+
+def test_an_unknown_router_is_refused_before_anything_is_sent(routers, tmp_path, ssh):
+    (tmp_path / "kh").write_text("")
+    with pytest.raises(RuntimeError, match="host key of 192.0.2.1 is not in"):
+        with core.netconf(routers("r", known_hosts=str(tmp_path / "kh"))):
+            pass
+    assert ssh.seen == {}
+
+
+# ncclient's own connect accepts any key from the Cisco platforms.
+@pytest.mark.parametrize("platform", ["junos", "iosxe", "iosxr"])
+def test_a_router_showing_another_key_is_refused_before_the_login(routers, tmp_path, ssh,
+                                                                  platform):
+    key, other = paramiko.ECDSAKey.generate(), paramiko.ECDSAKey.generate()
+    (tmp_path / "kh").write_text(line("192.0.2.1", key))
+    name = routers("r", platform=platform, password="p", known_hosts=str(tmp_path / "kh"))
+    ssh.shows = other
+    with pytest.raises(RuntimeError, match="showed another host key"):
+        with core.netconf(name):
+            pass
+    assert ssh.seen["logged_in"] is False
+    ssh.shows = paramiko.RSAKey.generate(2048)
+    with pytest.raises(RuntimeError, match="of type ssh-rsa, and .* holds only ecdsa"):
+        with core.netconf(name):
+            pass
+    assert ssh.seen["logged_in"] is False
+    ssh.shows = key
+    with core.netconf(name):
+        pass
+    assert ssh.seen["logged_in"] is True
+
+
+def test_the_session_is_given_that_login(routers, tmp_path, ssh, monkeypatch):
+    key = paramiko.RSAKey.generate(2048)            # all that IOS XE has
+    (tmp_path / "kh").write_text(line("192.0.2.1", key))
+    ssh.shows = key
     monkeypatch.setenv("R_PASSWORD", "secret")
     with core.netconf(routers("r", known_hosts=str(tmp_path / "kh"),
                               password_env="R_PASSWORD")):
         pass
-    assert seen["hostkey_verify"] is True and seen["hostkey_b64"] == key.get_base64()
+    seen = ssh.seen
+    assert seen["hostkey_verify"] is True and seen["logged_in"]
     assert seen["password"] == "secret" and not seen["allow_agent"] and not seen["look_for_keys"]
     with core.netconf(routers("s", host_key_check=False)):
         pass
-    assert seen["hostkey_verify"] is False and seen["hostkey_b64"] is None
+    seen = ssh.seen
+    assert seen["hostkey_verify"] is False
     assert seen["allow_agent"] and seen["look_for_keys"] and seen["password"] is None
 
 
@@ -112,6 +170,20 @@ def test_the_command_line_login_checks_the_same_file(routers, tmp_path, monkeypa
     assert seen["ssh_strict"] is False and seen["alt_host_keys"] is False
 
 
+def test_the_command_line_login_does_not_try_another_key_again(routers, tmp_path, monkeypatch):
+    tries = []
+
+    def refuse(**kw):
+        tries.append(1)
+        raise paramiko.SSHException("Host key for server '192.0.2.1' does not match: got ...")
+
+    monkeypatch.setattr(cisco, "ConnectHandler", refuse)
+    name = routers("x", platform="iosxe", password="p", known_hosts=str(tmp_path / "kh"))
+    with pytest.raises(RuntimeError, match="showed another host key"):
+        cisco.command(name, "show version")
+    assert len(tries) == 1
+
+
 @pytest.mark.parametrize("text,braces", [
     ('set interfaces ge-0/0/0 description "x"', False),
     ("delete protocols bgp\nset system host-name r1", False),
@@ -131,6 +203,12 @@ Processor board ID 9ESGOBARV9D
 XR = """Cisco IOS XR Software, Version 7.11.1 LNT
 cisco IOS-XRv 9000 () processor
 System uptime is 3 hours 20 minutes
+NAME: "0/0", DESCR: "Cisco IOS-XRv 9000 Centralized Line Card"
+PID: R-IOSXRV9000-LC-C , VID: V01, SN: 503BE4D5849
+
+NAME: "0/0/0", DESCR: "N/A"
+PID: PORT-1G-NIC       , VID: N/A, SN: N/A
+
 NAME: "Rack 0", DESCR: "Cisco IOS-XRv 9000 Centralized Virtual Router"
 PID: R-IOSXRV9000-CC   , VID: V01, SN: 4FDA2FDA6C8
 hostname xr2
