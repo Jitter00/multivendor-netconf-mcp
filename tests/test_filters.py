@@ -45,17 +45,24 @@ def test_a_filter_that_makes_no_sense_is_refused(how):
         filters.shape(OUT, **how)
 
 
+timeouts = []
+
+
 @pytest.fixture
 def routers(server, monkeypatch):
     """Two routers whose commands are answered here; the calls made are kept."""
     calls = []
+    timeouts.clear()
     monkeypatch.setitem(core.DEVICES, "j1", {"host": "192.0.2.1", "platform": "junos",
                                              "username": "u"})
     monkeypatch.setitem(core.DEVICES, "x1", {"host": "192.0.2.2", "platform": "iosxe",
                                              "username": "u", "password": "p"})
 
-    def command(router, command, format="text"):
+    def command(router, command, format="text", timeout=60):
         calls.append((router, command, format))
+        if "broken" in command:
+            raise RuntimeError(f"Connection error to {router}: refused")
+        timeouts.append(timeout)
         return f"Error on {router}: syntax error" if "bogus" in command else OUT
 
     for module in set(server.DRIVERS.values()):
@@ -106,7 +113,69 @@ def test_set_format_and_the_rollback_diff_are_for_junos(server, routers, monkeyp
     monkeypatch.setattr(junos, "config", lambda *a: asked.append(a) or "set x")
     assert server.get_config("j1", format="set") == "set x"
     assert server.get_config("j1", compare_rollback=1) == "set x"
-    assert asked == [("j1", "", "set", -1), ("j1", "", "xml", 1)]
+    assert asked == [("j1", "", "set", -1, 60), ("j1", "", "xml", 1, 60)]
     assert server.get_config("x1", format="set").startswith("Error on x1")
     assert server.get_config("x1", compare_rollback=0).startswith("Error on x1")
     assert server.get_config("j1", format="yaml").startswith("Error: format")
+
+
+def test_a_call_can_give_the_router_longer_to_answer(server, routers):
+    server.execute_command("j1", "show route")
+    server.execute_command("x1", "show ip route", timeout=300)
+    assert timeouts == [60, 300]
+    for bad in (0, -1, 601):
+        assert server.execute_command("j1", "show route", timeout=bad).startswith("Error: timeout")
+        assert server.get_config("j1", timeout=bad).startswith("Error: timeout")
+        assert server.get_state("x1", "<x/>", timeout=bad).startswith("Error: timeout")
+    assert len(routers) == 2
+
+
+def test_a_batch_runs_the_command_on_every_router_named(server, routers):
+    answer = server.execute_command_batch(["j1", "x1", "j1"], "show version", include="lo0",
+                                          timeout=90)
+    assert answer == "=== j1 ===\nlo0        up    up\n\n=== x1 ===\nlo0        up    up"
+    assert sorted(routers) == [("j1", "show version", "text"), ("x1", "show version", "text")]
+    assert timeouts == [90, 90]
+    assert server.execute_command_batch([], "show version") == "Error: router_names is empty."
+
+
+def test_one_routers_failure_does_not_stop_a_batch(server, routers):
+    answer = server.execute_command_batch(["j1", "nowhere"], "show broken")
+    assert answer == ("=== j1 ===\nError on j1: Connection error to j1: refused\n\n"
+                      "=== nowhere ===\nError on nowhere: Router nowhere is not in the device "
+                      "list.")
+    answer = server.execute_command_batch(["j1", "x1"], "show version | tee flash:x")
+    assert answer.count("Error: pipes are not accepted") == 2 and len(routers) == 1
+
+
+def test_a_batch_runs_show_commands_only_when_read_only(server, routers, monkeypatch):
+    monkeypatch.setattr(server, "READ_ONLY", True)
+    assert "read-only" in server.execute_command_batch(["j1"], "request system reboot")
+    assert routers == []
+
+
+def test_calls_for_one_router_take_their_turn_and_others_do_not_wait(server, routers,
+                                                                     monkeypatch):
+    import threading
+    import time
+    running, most, seen = {}, {}, threading.Lock()
+
+    def command(router, command, format="text", timeout=60):
+        with seen:
+            running[router] = running.get(router, 0) + 1
+            most[router] = max(most.get(router, 0), running[router])
+            most["all"] = max(most.get("all", 0), sum(running.values()))
+        time.sleep(0.05)
+        with seen:
+            running[router] -= 1
+        return OUT
+
+    for module in set(server.DRIVERS.values()):
+        monkeypatch.setattr(module, "command", command)
+    threads = [threading.Thread(target=server.execute_command, args=(router, "show version"))
+               for router in ("j1", "x1", "j1", "x1")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most == {"j1": 1, "x1": 1, "all": 2}

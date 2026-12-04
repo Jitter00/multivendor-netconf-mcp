@@ -52,9 +52,11 @@ Where this server differs by design (on Junos; the Cisco platforms are in
   makes the pending one permanent.
 - **One login.** Show commands go over the NETCONF session too.
 
-What junos-mcp-server has and this does not: Jinja2 templates, batch commands across
-routers, PFE commands, an HTTP transport with tokens, pooled connections, and Juniper
-behind it.
+What junos-mcp-server has and this does not: Jinja2 templates, PFE commands, a tool that
+adds a router while it runs, pooled connections, and Juniper behind it. Templates and PFE
+commands are left out on purpose: a template is a second way to write a change, and a PFE
+command runs in the forwarding plane's shell. Here a router is added by editing the device
+list, which the agent cannot do.
 
 ## Install and run
 
@@ -120,6 +122,31 @@ offers no tool that changes a router and runs only commands that start with `sho
 where an agent should look and not touch. It is a convenience, not a guarantee: the
 routers' own login class is what limits a login.
 
+### The device list is read again
+
+When `devices.json` changes, the server reads it again at the next call: a router can be
+added, changed or taken out without a restart. If the file is then not valid, the server
+says so on its standard error and keeps the list it had.
+
+### Over HTTP
+
+    export NETCONF_MCP_TOKEN=$(openssl rand -hex 32)
+    uv run multivendor-netconf-mcp -f devices.json --transport http
+
+serves MCP at `http://127.0.0.1:8000/mcp` (streamable HTTP) instead of standard input and
+output, so that one server can be shared. Every request has to carry the token, as
+`Authorization: Bearer <token>`; the server does not start without one of at least 32
+characters. For an MCP client:
+
+    {"mcpServers": {"netconf": {"type": "http", "url": "http://127.0.0.1:8000/mcp",
+                                "headers": {"Authorization": "Bearer <token>"}}}}
+
+`--host` and `--port` change where it listens. The server speaks plain HTTP: to reach it
+from another machine, keep it on 127.0.0.1 and put a TLS proxy in front, or the token and
+the configurations cross the network unencrypted. There is one token: everyone who has it
+can do everything the server can, and the routers' logs show the server's login, not who
+asked.
+
 ## Tools
 
 | Tool | What it does |
@@ -127,6 +154,7 @@ routers' own login class is what limits a login.
 | `get_router_list` | the routers in `devices.json` |
 | `get_config` | the configuration as XML, whole or limited by a subtree filter. On Junos also as set commands or in braces (`format`), or as the diff against a rollback (`compare_rollback`) |
 | `execute_command` | one exec command, for example `show bgp summary`, with the output filtered by the server. On Junos also as XML or JSON (`format`) |
+| `execute_command_batch` | the same command on several routers at once, each router's output under its name |
 | `get_facts` | what a router is: hostname, model, software version, serial number, uptime |
 | `get_state` | operational state as XML over NETCONF, on IOS XE and IOS XR |
 | `load_and_commit_config` | a dry run, a commit, or a commit the router undoes unless confirmed |
@@ -158,12 +186,18 @@ For a change:
   whole minutes (120); anything else is rounded up.
 - `comment` goes into the router's commit log.
 
+`get_config`, `get_state` and the two command tools take a `timeout`, the seconds a router
+is given to answer: 60 unless the call says otherwise, up to 600.
+
 ## Limits
 
 - **No rules.** Any change the login may make is committed, and any exec command without
   a pipe is passed to the router as it comes, `request system reboot` included. Give the login a Junos class
   that fits, and put a policy in front: [Holddown](https://github.com/Jitter00/holddown)
   has adapters for this server (`junos_netconf`, `iosxe`, `iosxr`).
+- **One session per call.** Every call logs in again. That took under a second on the lab
+  routers; what takes long on IOS XR (about ten seconds for a dry run) is the router
+  working on the candidate configuration.
 - **One release per platform, on virtual routers.** Nothing else was tried.
 - **Groups are compared as written.** What a group changes where it is applied does not
   show under the places it applies to.

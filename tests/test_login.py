@@ -236,3 +236,26 @@ def test_read_only_runs_show_commands_only(server, routers, monkeypatch):
 def test_state_is_for_the_cisco_platforms_and_needs_a_filter(server, routers):
     assert server.get_state(routers("r"), "<x/>").startswith("Error on r: on Junos")
     assert server.get_state(routers("x", platform="iosxe"), " ").startswith("Error: filter_xml")
+
+
+def test_only_a_connection_that_is_reset_at_once_is_tried_again(routers, monkeypatch):
+    from ncclient.transport.errors import AuthenticationError
+    tries, clock = [], [0.0]
+    monkeypatch.setattr(core, "PAUSE", 0)
+    monkeypatch.setattr(core.time, "monotonic", lambda: clock[0])
+
+    def fail(error, takes):
+        def connect(*a):
+            tries.append(1)
+            clock[0] += takes
+            raise error
+        monkeypatch.setattr(core, "connect", connect)
+        tries.clear()
+        with pytest.raises(RuntimeError, match="Connection error to r"):
+            with core.netconf(routers("r", host_key_check=False)):
+                pass
+        return len(tries)
+
+    assert fail(OSError("Connection reset by peer"), 0.1) == core.ATTEMPTS
+    assert fail(AuthenticationError("no"), 0.1) == 1
+    assert fail(OSError("key cannot be used for signing"), 60) == 1

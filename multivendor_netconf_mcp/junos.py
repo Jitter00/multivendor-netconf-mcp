@@ -144,11 +144,11 @@ def confirm(router, comment):
     return f"Commit confirmed on {router}."
 
 
-def command(router, command, format="text"):
+def command(router, command, format="text", timeout=core.TIMEOUT):
     """Run one exec command. Junos takes it over NETCONF too."""
     ask = etree.Element("command", format=format)
     ask.text = command
-    with core.netconf(router) as session:
+    with core.netconf(router, timeout) as session:
         try:
             reply = etree.fromstring(session.dispatch(ask).xml.encode(), core.PARSER)
         except RPCError as error:
@@ -159,7 +159,7 @@ def command(router, command, format="text"):
     return "".join(reply.itertext()).strip("\n") or "(no output)"
 
 
-def config(router, filter_xml, format, rollback):
+def config(router, filter_xml, format, rollback, timeout=core.TIMEOUT):
     """The committed configuration as set commands or in braces, or the router's text diff
     against one of its rollbacks."""
     ask = etree.Element("get-configuration", database="committed", format=format)
@@ -168,7 +168,7 @@ def config(router, filter_xml, format, rollback):
                             format="text")
     elif filter_xml.strip():
         ask.append(core.parse(filter_xml, "filter_xml"))
-    with core.netconf(router) as session:
+    with core.netconf(router, timeout) as session:
         try:
             reply = etree.fromstring(session.dispatch(ask).xml.encode(), core.PARSER)
         except RPCError as error:

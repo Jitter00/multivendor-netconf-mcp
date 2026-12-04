@@ -38,11 +38,26 @@ table, so each software release is read once; router names after --models limit 
 those. With them the
 change list names a list entry by all of its keys. Without them the server takes an entry's
 first leaf for its key.
+
+The device list is read again when its file changes, so a router can be added without
+restarting the server.
+
+    NETCONF_MCP_TOKEN=... multivendor-netconf-mcp -f devices.json --transport http
+
+serves MCP over HTTP at http://127.0.0.1:8000/mcp instead of standard input and output, to
+clients that send the token as `Authorization: Bearer ...`.
 """
 import argparse
+import functools
+import hmac
+import inspect
 import json
 import os
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
+import anyio
 from lxml import etree
 from mcp.server.fastmcp import FastMCP
 
@@ -52,6 +67,35 @@ mcp = FastMCP("netconf")
 DRIVERS = {"junos": junos, "iosxe": cisco, "iosxr": cisco}
 READ_ONLY = False       # --read-only: no tool that changes a router, and show commands only
 CHANGING = ("load_and_commit_config", "confirm_commit")
+BATCH = 10              # how many routers a batch talks to at a time
+TOKEN_ENV, TOKEN_MIN = "NETCONF_MCP_TOKEN", 32
+
+
+ROUTER_LOCKS = {}
+ROUTER_LOCKS_LOCK = threading.Lock()
+
+
+def tool(function):
+    """Register a tool. The function itself talks to a router and waits for it, so the MCP
+    server runs it in a thread of its own: over HTTP one slow router does not hold up
+    everybody else. Calls for the same router take their turn."""
+    @functools.wraps(function)
+    def in_turn(*args, **named):
+        router = named.get("router_name", args[0] if args else None)
+        if not isinstance(router, str) or "router_name" not in parameters:
+            return function(*args, **named)
+        with ROUTER_LOCKS_LOCK:
+            lock = ROUTER_LOCKS.setdefault(router, threading.Lock())
+        with lock:
+            return function(*args, **named)
+
+    @functools.wraps(function)
+    async def in_thread(*args, **named):
+        return await anyio.to_thread.run_sync(functools.partial(in_turn, *args, **named))
+
+    parameters = inspect.signature(function).parameters
+    mcp.tool()(in_thread)
+    return in_turn
 
 
 def driver(router):
@@ -60,15 +104,16 @@ def driver(router):
     return DRIVERS[entry["platform"]]
 
 
-@mcp.tool()
+@tool
 def get_router_list() -> str:
     """List the names of the routers this server can reach."""
+    core.refresh()
     return ", ".join(sorted(core.DEVICES))
 
 
-@mcp.tool()
+@tool
 def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
-               compare_rollback: int = -1) -> str:
+               compare_rollback: int = -1, timeout: int = core.TIMEOUT) -> str:
     """Show the running configuration as XML. `filter_xml` is a NETCONF subtree filter that
     limits it, for example
     on Junos: <configuration><interfaces/></configuration>
@@ -82,18 +127,24 @@ def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
     compare_rollback=N gives what differs from rollback N (1 is the configuration before
     the last commit), as the router's text diff of the whole configuration. Confirming a
     confirmed commit is itself a commit that changes nothing: right after a confirm,
-    rollback 1 shows no difference and rollback 2 is the configuration before the change."""
+    rollback 1 shows no difference and rollback 2 is the configuration before the change.
+
+    timeout: how many seconds the router is given to answer (60; up to 600)."""
     entry, platform = core.device(router_name)
+    try:
+        core.seconds(timeout)
+    except ValueError as error:
+        return f"Error: {error}."
     if format not in ("xml", "set", "text"):
         return f"Error: format is xml, set or text, not {format!r}."
     if entry["platform"] == "junos" and (format != "xml" or compare_rollback >= 0):
-        return junos.config(router_name, filter_xml, format, compare_rollback)
+        return junos.config(router_name, filter_xml, format, compare_rollback, timeout)
     if format != "xml" or compare_rollback >= 0:
         return (f"Error on {router_name}: format and compare_rollback are for Junos. This "
                 f"platform gives its configuration as XML.")
     subtree = ("subtree", etree.tostring(core.parse(filter_xml, "filter_xml")).decode()) \
         if filter_xml.strip() else core.model_filter(platform)
-    with core.netconf(router_name) as session:
+    with core.netconf(router_name, timeout) as session:
         reply = session.get_config(source="running", filter=subtree).data_ele
     if not filter_xml.strip():
         for top in list(reply):                 # only the model a change can be written in
@@ -102,10 +153,10 @@ def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
     return etree.tostring(reply, pretty_print=True).decode()
 
 
-@mcp.tool()
+@tool
 def execute_command(router_name: str, command: str, include: str = "", exclude: str = "",
                     head: int = 0, tail: int = 0, count: bool = False,
-                    format: str = "text") -> str:
+                    format: str = "text", timeout: int = core.TIMEOUT) -> str:
     """Run one exec command on a router's command line and return its output, for example
     'show interfaces description', or for BGP 'show ip bgp summary' on IOS XE and
     'show bgp summary' on IOS XR and Junos.
@@ -118,7 +169,10 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
     count=true: only how many lines are left.
     format: on Junos "xml" or "json" gives the command's structured output; "text" is what
         the command line prints. The Cisco platforms give text only.
-    For the configuration use get_config, not a show command."""
+    timeout: how many seconds the router is given to answer (60; up to 600). Raise it for
+        a command that is slow on a large table.
+    For the configuration use get_config, not a show command. For the same command on
+    several routers use execute_command_batch."""
     entry, _ = core.device(router_name)
     if filters.piped(command):
         return f"Error: {filters.REFUSAL}"
@@ -130,15 +184,43 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
         return f"Error on {router_name}: this platform gives command output as text only."
     try:
         filters.shape("", include, exclude, head, tail, count)     # refuse before running
+        core.seconds(timeout)
     except ValueError as error:
         return f"Error: {error}."
-    out = driver(router_name).command(router_name, command, format)
+    out = driver(router_name).command(router_name, command, format, timeout)
     if out.startswith(f"Error on {router_name}: "):
         return out
     return filters.shape(out, include, exclude, head, tail, count)
 
 
-@mcp.tool()
+@tool
+def execute_command_batch(router_names: list[str], command: str, include: str = "",
+                          exclude: str = "", head: int = 0, tail: int = 0,
+                          count: bool = False, format: str = "text",
+                          timeout: int = core.TIMEOUT) -> str:
+    """Run one exec command on several routers at the same time and return each router's
+    output under a line `=== name ===`. Every argument but `router_names` is as for
+    execute_command and applies to each router. A router that fails gives its error under
+    its name and does not stop the others. Name routers of one platform: the same command
+    is rarely right on two."""
+    names = list(dict.fromkeys(router_names))
+    if not names:
+        return "Error: router_names is empty."
+
+    def run(name):
+        try:
+            return execute_command(name, command, include, exclude, head, tail, count,
+                                   format, timeout)
+        except Exception as error:  # noqa: BLE001  one router's failure is its own result
+            return f"Error on {name}: {error}"
+
+    with ThreadPoolExecutor(max_workers=min(len(names), BATCH)) as pool:
+        outputs = list(pool.map(run, names))
+    return "\n\n".join(f"=== {name} ===\n{out}" for name, out in zip(names, outputs,
+                                                                     strict=True))
+
+
+@tool
 def get_facts(router_name: str) -> str:
     """What a router is, as JSON: hostname, model, software version, serial number, and its
     uptime or the time it booted. The same fields on every platform; one that could not be
@@ -148,24 +230,28 @@ def get_facts(router_name: str) -> str:
                        **driver(router_name).facts(router_name)}, indent=1)
 
 
-@mcp.tool()
-def get_state(router_name: str, filter_xml: str) -> str:
+@tool
+def get_state(router_name: str, filter_xml: str, timeout: int = core.TIMEOUT) -> str:
     """Operational state as XML, over NETCONF, on IOS XE and IOS XR. `filter_xml` is a
     subtree filter in one of the router's operational models and is required, for example
     on IOS XE: <interfaces-state xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>
     on IOS XR: <interfaces xmlns="http://openconfig.net/yang/interfaces"/>
     On Junos use execute_command with format="xml": every show command has structured
-    output there."""
+    output there.
+    timeout: how many seconds the router is given to answer (60; up to 600)."""
     entry, _ = core.device(router_name)
     if entry["platform"] == "junos":
         return (f"Error on {router_name}: on Junos use execute_command with format=\"xml\" "
                 f"or \"json\".")
     if not filter_xml.strip():
         return "Error: filter_xml is required, the whole state of a router is very large."
-    return cisco.state(router_name, filter_xml)
+    try:
+        return cisco.state(router_name, filter_xml, core.seconds(timeout))
+    except ValueError as error:
+        return f"Error: {error}."
 
 
-@mcp.tool()
+@tool
 def load_and_commit_config(router_name: str, config_text: str, dry_run: bool = False,
                            confirm_timeout_secs: int = 0, comment: str = "") -> str:
     """Change a router's configuration.
@@ -204,11 +290,48 @@ def load_and_commit_config(router_name: str, config_text: str, dry_run: bool = F
                                       confirm_timeout_secs, comment)
 
 
-@mcp.tool()
+@tool
 def confirm_commit(router_name: str, comment: str = "") -> str:
     """Make a pending confirmed commit permanent, stopping its rollback timer, and save it.
     comment goes into the router's commit log, where the platform has one (Junos)."""
     return driver(router_name).confirm(router_name, comment)
+
+
+class Bearer:
+    """Lets an HTTP request through to the MCP application only with the server's token."""
+
+    def __init__(self, app, token):
+        self.app, self.wanted = app, b"Bearer " + token.encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            given = dict(scope["headers"]).get(b"authorization", b"")
+            if not hmac.compare_digest(given, self.wanted):
+                await send({"type": "http.response.start", "status": 401, "headers": [
+                    (b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
+                await send({"type": "http.response.body",
+                            "body": b"A bearer token is needed.\n"})
+                return
+        await self.app(scope, receive, send)
+
+
+def http_app(host, port):
+    """The MCP application for HTTP, behind the token in the environment."""
+    token = os.environ.get(TOKEN_ENV, "")
+    if len(token) < TOKEN_MIN:
+        raise SystemExit(f"--transport http needs a token of at least {TOKEN_MIN} characters "
+                         f"in the environment variable {TOKEN_ENV}: whoever can reach the "
+                         f"port can change the routers. `openssl rand -hex 32` makes one.")
+    mcp.settings.host, mcp.settings.port = host, port
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        # The SDK accepts requests for a local name only. That guards a server without a
+        # login against web pages in a local browser; here every request needs the token.
+        from mcp.server.transport_security import TransportSecuritySettings
+        mcp.settings.transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=False)
+        print(f"Listening on {host}: the token and the routers' configuration cross the "
+              f"network unencrypted unless a TLS proxy is in front.", file=sys.stderr)
+    return Bearer(mcp.streamable_http_app(), token)
 
 
 def main():
@@ -224,10 +347,16 @@ def main():
     parser.add_argument("--read-only", action="store_true",
                         help="offer no tool that changes a router, and run show commands "
                              "only")
+    parser.add_argument("--transport", choices=("stdio", "http"), default="stdio",
+                        help="how clients reach the server: its standard input and output "
+                             f"(the default), or HTTP with the token in ${TOKEN_ENV}")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="with --transport http, the address to listen on (127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000,
+                        help="with --transport http, the port to listen on (8000)")
     options = parser.parse_args()
     core.DEVICES_FILE = os.path.abspath(options.devices)
-    with open(core.DEVICES_FILE, encoding="utf-8") as stream:
-        core.DEVICES.update(json.load(stream))
+    core.refresh()
     if options.models is not None:
         for router in options.models or sorted(core.DEVICES):
             models.read_models(router)
@@ -239,7 +368,12 @@ def main():
             READ_ONLY = True
             for tool in CHANGING:
                 mcp.remove_tool(tool)
-        mcp.run()
+        if options.transport == "http":
+            import uvicorn
+            uvicorn.run(http_app(options.host, options.port), host=options.host,
+                        port=options.port, log_level="warning")
+        else:
+            mcp.run()
 
 
 if __name__ == "__main__":
