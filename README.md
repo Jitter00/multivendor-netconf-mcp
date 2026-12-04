@@ -1,14 +1,14 @@
 # multivendor-netconf-mcp
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read and change
-routers over NETCONF, with the same five tools on every platform. A change is checked by
+routers over NETCONF, with the same tools on every platform. A change is checked by
 the router before it is committed, the agent is shown what would change as a list of
 configuration paths, and a commit is one the router undoes by itself unless it is
 confirmed.
 
 | Platform | Tried on | Notes |
 |---|---|---|
-| Juniper Junos | vSRX, Junos 20.4R1 | [docs/junos.md](docs/junos.md) |
+| Juniper Junos | vSRX, Junos 20.4R3 | [docs/junos.md](docs/junos.md) |
 | Cisco IOS XE | Catalyst 8000V, IOS XE 17.13.1 | [docs/cisco.md](docs/cisco.md) |
 | Cisco IOS XR | IOS XRv 9000, IOS XR 7.11.1 | [docs/cisco.md](docs/cisco.md) |
 
@@ -53,7 +53,8 @@ Where this server differs by design (on Junos; the Cisco platforms are in
 - **One login.** Show commands go over the NETCONF session too.
 
 What junos-mcp-server has and this does not: Jinja2 templates, batch commands across
-routers, device facts, PFE commands, an HTTP transport with tokens, and Juniper behind it.
+routers, PFE commands, an HTTP transport with tokens, pooled connections, and Juniper
+behind it.
 
 ## Install and run
 
@@ -80,15 +81,40 @@ software upgrade. The second command is the MCP server, on stdio. For an MCP cli
 
 `devices.json`:
 
-    {"vsrx1": {"host": "192.0.2.11", "platform": "junos", "username": "netconf"}}
+    {"vsrx1": {"host": "192.0.2.11", "platform": "junos", "username": "netconf"},
+     "xe1":   {"host": "192.0.2.21", "platform": "iosxe", "username": "netconf",
+               "password_env": "XE1_PASSWORD"}}
 
 | Field | Meaning |
 |---|---|
 | `host`, `username` | where and as whom to log in |
 | `platform` | `junos`, `iosxe` or `iosxr` |
-| `password` | optional on Junos: without it the login is by SSH key, from your agent or your own keys. Needed on the Cisco platforms |
-| `port` | NETCONF port, 830 by default |
+| `password_env` | the name of an environment variable that holds the password, so that it is not in the file |
+| `password` | the password itself. Prefer `password_env`, or keys |
+| `key_file` | a private key to log in with. With neither a password nor this, the login uses your SSH agent and your own keys |
+| `ssh_config` | an OpenSSH configuration file to read for this router (`HostName`, `User`, `IdentityFile`, `ProxyCommand`) |
+| `known_hosts` | the file the router's host key is looked up in, instead of the `known_hosts` file in your `.ssh` folder |
+| `host_key_check` | `false` turns host key checking off. For labs only |
+| `port`, `ssh_port` | NETCONF port (830) and, on the Cisco platforms, the SSH port for show commands (22) |
 | `legacy_pending` | `true` for Junos releases whose commit history has no `<commit-confirmed>` element (20.4). Without it the server finds nothing pending there and refuses to confirm |
+
+The Cisco platforms need a password: their show commands go over the SSH command line.
+
+### Host keys
+
+The server connects only to a router whose host key is in the `known_hosts` file, and
+refuses one that shows a different key. A router you have never logged in to has to be
+added first: `ssh-keyscan -p 830 192.0.2.11` prints its key; check it against the key
+the router itself shows on its console, then append it to the file. A key stored for the plain address, as `ssh` does for port 22, is accepted for the
+NETCONF port too.
+
+### Read-only
+
+    uv run multivendor-netconf-mcp -f devices.json --read-only
+
+offers no tool that changes a router and runs only commands that start with `show`. Use it
+where an agent should look and not touch. It is a convenience, not a guarantee: the
+routers' own login class is what limits a login.
 
 ## Tools
 
@@ -97,11 +123,14 @@ software upgrade. The second command is the MCP server, on stdio. For an MCP cli
 | `get_router_list` | the routers in `devices.json` |
 | `get_config` | the configuration as XML, whole or limited by a subtree filter. On Junos also as set commands or in braces (`format`), or as the diff against a rollback (`compare_rollback`) |
 | `execute_command` | one exec command, for example `show bgp summary`, with the output filtered by the server. On Junos also as XML or JSON (`format`) |
+| `get_facts` | what a router is: hostname, model, software version, serial number, uptime |
+| `get_state` | operational state as XML over NETCONF, on IOS XE and IOS XR |
 | `load_and_commit_config` | a dry run, a commit, or a commit the router undoes unless confirmed |
 | `confirm_commit` | makes a pending confirmed commit permanent |
 
-On Junos a change is `<configuration>` XML as `get_config` returns it, or lines of set
-commands (on the Cisco platforms, XML in the router's own model):
+On Junos a change is `<configuration>` XML as `get_config` returns it, the configuration
+in braces (which is merged: it adds and changes, it does not remove), or lines of set
+commands. On the Cisco platforms it is XML in the router's own model.
 
     set interfaces ge-0/0/0 description "to vsrx1"
     delete protocols bgp group EBGP neighbor 10.0.1.1 shutdown
@@ -136,7 +165,6 @@ For a change:
   show under the places it applies to.
 - **Secrets are returned.** `get_config` gives the configuration as the router holds it,
   password hashes included, and a dry run prints the hash of a secret it sets.
-- **Host keys are not checked.**
 - **Element names are printed without their module.**
 
 ## Development

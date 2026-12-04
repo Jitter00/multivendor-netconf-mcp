@@ -9,8 +9,10 @@ it commits whatever it is given.
 devices.json:  {"xe1": {"host": "192.0.2.21", "platform": "iosxe",
                         "username": "netconf", "password": "..."}}
 "platform" is "iosxe", "iosxr" or "junos". Optional per router: "port" (830) and "ssh_port"
-(22, for show commands). Without a "password" the login is by SSH key, from the agent or
-the user's own keys.
+(22, for show commands); "password_env", the environment variable that holds the password,
+or "key_file"; without a password the login is by SSH key, from the agent or the user's own
+keys. A router's host key has to be in the known_hosts file ("known_hosts" names another
+one, "host_key_check": false turns the check off). The README lists every field.
 
 A change is XML for the router's own YANG model. The server loads it into the candidate
 configuration, has the router validate it, and reports what differs from the running
@@ -48,6 +50,8 @@ from . import cisco, core, filters, junos, models, rollback
 
 mcp = FastMCP("netconf")
 DRIVERS = {"junos": junos, "iosxe": cisco, "iosxr": cisco}
+READ_ONLY = False       # --read-only: no tool that changes a router, and show commands only
+CHANGING = ("load_and_commit_config", "confirm_commit")
 
 
 def driver(router):
@@ -118,6 +122,8 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
     entry, _ = core.device(router_name)
     if filters.piped(command):
         return f"Error: {filters.REFUSAL}"
+    if READ_ONLY and command.split()[:1] != ["show"]:
+        return "Error: this server is read-only: only show commands are run."
     if format not in ("text", "xml", "json"):
         return f"Error: format is text, xml or json, not {format!r}."
     if format != "text" and entry["platform"] != "junos":
@@ -130,6 +136,33 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
     if out.startswith(f"Error on {router_name}: "):
         return out
     return filters.shape(out, include, exclude, head, tail, count)
+
+
+@mcp.tool()
+def get_facts(router_name: str) -> str:
+    """What a router is, as JSON: hostname, model, software version, serial number, and its
+    uptime or the time it booted. The same fields on every platform; one that could not be
+    read is empty."""
+    entry, _ = core.device(router_name)
+    return json.dumps({"router": router_name, "platform": entry["platform"],
+                       **driver(router_name).facts(router_name)}, indent=1)
+
+
+@mcp.tool()
+def get_state(router_name: str, filter_xml: str) -> str:
+    """Operational state as XML, over NETCONF, on IOS XE and IOS XR. `filter_xml` is a
+    subtree filter in one of the router's operational models and is required, for example
+    on IOS XE: <interfaces-state xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>
+    on IOS XR: <interfaces xmlns="http://openconfig.net/yang/interfaces"/>
+    On Junos use execute_command with format="xml": every show command has structured
+    output there."""
+    entry, _ = core.device(router_name)
+    if entry["platform"] == "junos":
+        return (f"Error on {router_name}: on Junos use execute_command with format=\"xml\" "
+                f"or \"json\".")
+    if not filter_xml.strip():
+        return "Error: filter_xml is required, the whole state of a router is very large."
+    return cisco.state(router_name, filter_xml)
 
 
 @mcp.tool()
@@ -153,6 +186,8 @@ def load_and_commit_config(router_name: str, config_text: str, dry_run: bool = F
     On Junos, <configuration> as get_config returns it, or lines of set commands:
         set interfaces ge-0/0/0 description "to vsrx1"
         delete protocols bgp group ebgp neighbor 10.0.1.1 shutdown
+    or the configuration in braces, as get_config gives it with format="text", which is
+    merged into what is there (it adds and changes, it does not remove).
     To remove something in XML, put nc:operation="remove" on its element
     (xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0").
     get_config shows only what is configured. A setting that is not there yet usually has
@@ -186,6 +221,9 @@ def main():
                         help="read the YANG modules of the routers' configuration model "
                              "from them and keep the keys of its lists: every router in "
                              "the file, or the ones named")
+    parser.add_argument("--read-only", action="store_true",
+                        help="offer no tool that changes a router, and run show commands "
+                             "only")
     options = parser.parse_args()
     core.DEVICES_FILE = os.path.abspath(options.devices)
     with open(core.DEVICES_FILE, encoding="utf-8") as stream:
@@ -196,6 +234,11 @@ def main():
     elif options.watch:
         rollback.watch(*options.watch)
     else:
+        if options.read_only:
+            global READ_ONLY
+            READ_ONLY = True
+            for tool in CHANGING:
+                mcp.remove_tool(tool)
         mcp.run()
 
 
