@@ -1,15 +1,26 @@
 name: Release
 
-# On every push to main, release-please keeps a "release" pull request up to date with the
-# next version (from the Conventional Commit messages since the last release) and a
-# changelog. Merging that pull request tags the version and creates the GitHub release.
-# With the repository variable PYPI_PUBLISH set to "true", the release is also built and
-# published to PyPI by trusted publishing (no token is stored here).
+# A release needs nobody: merging a pull request whose title is a `feat` or a `fix` is what
+# releases it.
+#
+# On every push to main, release-please opens (or updates) a "release" pull request with
+# the next version, worked out from the Conventional Commit titles since the last release,
+# and a changelog. This workflow then runs CI on that pull request, merges it when CI has
+# passed, tags the version and creates the GitHub release, all in the same run. If CI
+# fails, the pull request stays open for a person.
+#
+# With the repository variable PYPI_PUBLISH set to "true", the release is then built and
+# published to PyPI by trusted publishing (no token is stored here). The `pypi`
+# environment can ask for a reviewer's approval first.
+#
+# Why it is done in one run: main takes changes by pull request only, and what a workflow
+# does with its own token starts no other workflow. So CI is started here by hand
+# (workflow_dispatch is the exception to that rule), and the tag is made here too, since
+# the merge would not start this workflow again.
 #
 # Run by hand (Actions > Release > Run workflow) with a release tag such as v0.3.1, it
-# publishes that release and does nothing else: for a release made before publishing was
-# switched on, or one whose publish job failed. It is in this file because PyPI trusts
-# this workflow by its file name.
+# publishes that release and does nothing else: for a release whose publish job failed.
+# It is in this file because PyPI trusts this workflow by its file name.
 
 on:
   push:
@@ -23,6 +34,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release-please:
     if: github.event_name == 'push'
@@ -30,11 +45,67 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write          # to start CI on the release pull request
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
+      created: ${{ steps.merged.outputs.release_created == 'true' || steps.release.outputs.release_created == 'true' }}
+      tag: ${{ steps.merged.outputs.tag_name || steps.release.outputs.tag_name }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Run CI on the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        id: ci
+        env:
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
+        run: |
+          set -eu
+          head=$(gh pr view "$NUMBER" --json headRefOid --jq .headRefOid)
+          gh workflow run ci.yml --ref "$BRANCH"
+          run=""
+          for _ in $(seq 30); do
+            sleep 4
+            run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$head" \
+                    --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+          done
+          if [ -z "$run" ]; then
+            echo "::error::CI did not start on $BRANCH"
+            exit 1
+          fi
+          gh run watch "$run" --exit-status --interval 10
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Merge the release pull request
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
+          HEAD: ${{ steps.ci.outputs.head }}
+        run: |
+          set -eu
+          # Only the commit CI ran on; GitHub can need a moment to see the checks.
+          for attempt in 1 2 3 4 5 6; do
+            if gh pr merge "$NUMBER" --merge --match-head-commit "$HEAD"; then
+              exit 0
+            fi
+            echo "attempt $attempt: not mergeable yet"
+            sleep 10
+          done
+          echo "::error::the release pull request #$NUMBER could not be merged"
+          exit 1
+
+      # The pull request is merged now, so this time release-please tags the version and
+      # creates the GitHub release.
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        if: steps.release.outputs.prs_created == 'true'
+        id: merged
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -55,12 +126,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # By hand: the tag asked for. After a release: the commit that made it.
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          # The release's tag: the one asked for by hand, or the one just made. Not the
+          # commit that started this run, which is from before the version was raised.
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.tag }}
       - name: The tag is a release of this version
-        if: github.event_name == 'workflow_dispatch'
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
           if [ "$TAG" != "v$version" ]; then
