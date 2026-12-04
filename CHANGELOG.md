@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.1...v0.3.2) (2026-12-04)
+
+
+### Bug fixes
+
+* a router that does not answer in time is an error that names it ([8a856c6](https://github.com/Jitter00/multivendor-netconf-mcp/commit/8a856c681aaa933ddd33c9be08b844483d099c58))
+* a router that does not answer in time is an error that names it ([542009d](https://github.com/Jitter00/multivendor-netconf-mcp/commit/542009d64795f6914f698ea6106e4c212d735a6c))
+
 ## [0.3.1](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.0...v0.3.1) (2026-12-04)
 
 
