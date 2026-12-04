@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.0...v0.3.1) (2026-12-04)
+
+
+### Bug fixes
+
+* a command the Cisco command line refuses is an error ([da893b9](https://github.com/Jitter00/multivendor-netconf-mcp/commit/da893b99269b93ff31d0bdcb46636f749cc69cef))
+* a command the Cisco command line refuses is an error ([3b98f93](https://github.com/Jitter00/multivendor-netconf-mcp/commit/3b98f93bd5c5ffb7c10d6828c99dec306d2ff1d8))
+
 ## [0.3.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
