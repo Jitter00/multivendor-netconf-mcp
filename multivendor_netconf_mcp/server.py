@@ -60,6 +60,8 @@ from concurrent.futures import ThreadPoolExecutor
 import anyio
 from lxml import etree
 from mcp.server.fastmcp import FastMCP
+from ncclient.operations.errors import TimeoutExpiredError
+from netmiko.exceptions import ReadTimeout
 
 from . import cisco, core, filters, junos, models, rollback
 
@@ -72,6 +74,8 @@ TOKEN_ENV, TOKEN_MIN = "NETCONF_MCP_TOKEN", 32
 
 
 ROUTER_LOCKS = {}
+# A router that did not answer in time: over NETCONF, and on the SSH command line.
+TIMED_OUT = (TimeoutExpiredError, ReadTimeout)
 ROUTER_LOCKS_LOCK = threading.Lock()
 
 
@@ -87,7 +91,13 @@ def tool(function):
         with ROUTER_LOCKS_LOCK:
             lock = ROUTER_LOCKS.setdefault(router, threading.Lock())
         with lock:
-            return function(*args, **named)
+            try:
+                return function(*args, **named)
+            except TIMED_OUT:
+                given = inspect.signature(function).bind(*args, **named).arguments
+                return (f"Error on {router}: no answer within "
+                        f"{given.get('timeout', core.TIMEOUT)} seconds. The router may still "
+                        f"be working on the request: what it did with it is not known.")
 
     @functools.wraps(function)
     async def in_thread(*args, **named):
