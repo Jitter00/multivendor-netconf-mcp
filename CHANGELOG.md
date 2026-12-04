@@ -1,0 +1,22 @@
+# Changelog
+
+## [0.2.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.1.0...v0.2.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* host keys are checked by default. A router whose key is not in known_hosts is refused until the key is added or the check is turned off for that router.
+
+### Features
+
+* host key checking, safer logins, read-only mode, facts and state tools ([329ef3e](https://github.com/Jitter00/multivendor-netconf-mcp/commit/329ef3e53ec4987fb0311019e49d5ff8f286532a))
+* refuse pipes and filter command output in the server ([32d55a5](https://github.com/Jitter00/multivendor-netconf-mcp/commit/32d55a54c81dbef9819e2feac05ce1387300ddc0))
+* refuse pipes and filter command output in the server ([4a027b6](https://github.com/Jitter00/multivendor-netconf-mcp/commit/4a027b630d2e9f6ffee7cba4b36cb5e948eb1703))
+* refuse pipes and filter command output in the server ([c3c3744](https://github.com/Jitter00/multivendor-netconf-mcp/commit/c3c3744159341a70fccee5b62ffe3c6e844e1bd7))
+* the NETCONF MCP server, moved out of Holddown ([d53a727](https://github.com/Jitter00/multivendor-netconf-mcp/commit/d53a727d67f989c3b06cc08f14b201bfd8480ce4))
+
+
+### Bug fixes
+
+* check host keys on IOS XE and IOS XR over NETCONF ([b39bb5a](https://github.com/Jitter00/multivendor-netconf-mcp/commit/b39bb5ae0687930fcd492560e675191a3af470e5))
+* check host keys on IOS XE and IOS XR over NETCONF ([23429d2](https://github.com/Jitter00/multivendor-netconf-mcp/commit/23429d20a4d056429fe17a7e4fda2b7c7c17dff3))

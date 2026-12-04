@@ -1,6 +1,6 @@
 [project]
 name = "multivendor-netconf-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "An MCP server for routers over NETCONF (Junos, IOS XE, IOS XR): router-checked dry runs, changes as model paths, confirmed commits"
 readme = "README.md"
 license = "MIT"
