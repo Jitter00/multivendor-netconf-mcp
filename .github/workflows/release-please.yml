@@ -5,15 +5,27 @@ name: Release
 # changelog. Merging that pull request tags the version and creates the GitHub release.
 # With the repository variable PYPI_PUBLISH set to "true", the release is also built and
 # published to PyPI by trusted publishing (no token is stored here).
+#
+# Run by hand (Actions > Release > Run workflow) with a release tag such as v0.3.1, it
+# publishes that release and does nothing else: for a release made before publishing was
+# switched on, or one whose publish job failed. It is in this file because PyPI trusts
+# this workflow by its file name.
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to publish to PyPI, for example v0.3.1
+        required: true
+        type: string
 
 permissions: {}
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -29,7 +41,11 @@ jobs:
 
   publish:
     needs: release-please
-    if: needs.release-please.outputs.created == 'true' && vars.PYPI_PUBLISH == 'true'
+    # always(): by hand, the job above is skipped, which would skip this one too.
+    if: >-
+      always() && vars.PYPI_PUBLISH == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       needs.release-please.outputs.created == 'true')
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -39,6 +55,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # By hand: the tag asked for. After a release: the commit that made it.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+      - name: The tag is a release of this version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::$TAG holds version $version: give the tag of a release (v$version)."
+            exit 1
+          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
