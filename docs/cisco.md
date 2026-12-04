@@ -1,8 +1,12 @@
 # Cisco IOS XE and IOS XR
 
 The same server and tools drive Cisco routers over NETCONF: `"platform": "iosxe"` or
-`"iosxr"` in `devices.json`, with a `"password"` (show commands go over the SSH command
-line there, with the same login). `--models` works the same way.
+`"iosxr"` in `devices.json`. Show commands go over the SSH command line there, with the same
+login as NETCONF. `--models` works the same way.
+
+The login is a `"password"` (or `"password_env"`), or an SSH key. A key was tried on IOS XE
+17.13, with an RSA key whose fingerprint is under `ip ssh pubkey-chain` for the user: it
+logs in to both NETCONF and the command line. On IOS XR only a password was tried.
 
 On the routers, IOS XE needs `netconf-yang` and `netconf-yang feature candidate-datastore`;
 IOS XR needs `netconf-yang agent ssh` and `ssh server netconf vrf default`.

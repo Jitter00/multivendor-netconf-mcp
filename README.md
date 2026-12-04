@@ -107,7 +107,9 @@ runs whatever release is newest.
 | `port`, `ssh_port` | NETCONF port (830) and, on the Cisco platforms, the SSH port for show commands (22) |
 | `legacy_pending` | `true` for Junos releases whose commit history has no `<commit-confirmed>` element (20.4). Without it the server finds nothing pending there and refuses to confirm |
 
-The Cisco platforms need a password: their show commands go over the SSH command line.
+On the Cisco platforms the server logs in twice, to NETCONF and to the SSH command line
+for show commands, with the same login. A key works for both on IOS XE; on IOS XR only a
+password was tried.
 
 ### Host keys
 
