@@ -72,10 +72,11 @@ configuration through several models, and the dry run compares one of them.
   ones above that write files with no pipe.
 - `format` and `compare_rollback` are for Junos; these platforms give text from commands
   and XML from `get_config`.
-- `get_facts` reads `show version` (and on IOS XR `show inventory rack` and the hostname)
-  by pattern. A field it does not find is empty.
-- `get_facts`, `get_state` and host key checking on the SSH command line were written
-  without a Cisco router at hand: they have unit tests only.
+- `get_facts` reads `show version` (and on IOS XR `show inventory` and the hostname)
+  by pattern. A field it does not find is empty. Tried on a Catalyst 8000V (17.13) and an
+  IOS XRv 9000 (7.11); other hardware may print these differently.
+- ncclient accepts any host key from these platforms, whatever it is asked to check. The
+  server therefore compares the key itself, before the login is sent.
 - The IOS XE watchdog tells list entries apart by their first leaf, not by the model's
   keys.
 - `get_config` returns the configuration as the router holds it, password hashes included.
