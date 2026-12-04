@@ -64,22 +64,29 @@ Needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). NETCONF has to 
 `set system services netconf ssh` on Junos, and see [docs/cisco.md](docs/cisco.md) for
 IOS XE and IOS XR.
 
-    git clone https://github.com/Jitter00/multivendor-netconf-mcp
-    cd multivendor-netconf-mcp
-    cp devices.example.json devices.json        # then put in your routers
+Write a `devices.json` that lists your routers (below), then:
 
-    uv run multivendor-netconf-mcp -f devices.json --models
-    uv run multivendor-netconf-mcp -f devices.json
+    uvx multivendor-netconf-mcp -f devices.json --models
+    uvx multivendor-netconf-mcp -f devices.json
+
+`uvx` fetches the server from [PyPI](https://pypi.org/project/multivendor-netconf-mcp/)
+and runs it; `pip install multivendor-netconf-mcp` installs the same command.
 
 The first command reads the routers' YANG modules once, for the keys of their lists. It
 takes about a minute per software release and is kept under
 `~/.local/state/multivendor-netconf-mcp` (or `$NETCONF_MCP_STATE`). Run it again after a
 software upgrade. The second command is the MCP server, on stdio. For an MCP client:
 
+<!-- x-release-please-start-version -->
+
     {"mcpServers": {"netconf": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/multivendor-netconf-mcp",
-               "multivendor-netconf-mcp", "-f", "/path/to/devices.json"]}}}
+      "command": "uvx",
+      "args": ["multivendor-netconf-mcp==0.3.1", "-f", "/path/to/devices.json"]}}}
+
+<!-- x-release-please-end -->
+
+Name a version there, as above: the server logs in to your routers, and without one `uvx`
+runs whatever release is newest.
 
 `devices.json`:
 
@@ -116,7 +123,7 @@ prints every type, so add all its lines. IOS XE has an RSA key only.
 
 ### Read-only
 
-    uv run multivendor-netconf-mcp -f devices.json --read-only
+    uvx multivendor-netconf-mcp -f devices.json --read-only
 
 offers no tool that changes a router and runs only commands that start with `show`. Use it
 where an agent should look and not touch. It is a convenience, not a guarantee: the
@@ -131,7 +138,7 @@ says so on its standard error and keeps the list it had.
 ### Over HTTP
 
     export NETCONF_MCP_TOKEN=$(openssl rand -hex 32)
-    uv run multivendor-netconf-mcp -f devices.json --transport http
+    uvx multivendor-netconf-mcp -f devices.json --transport http
 
 serves MCP at `http://127.0.0.1:8000/mcp` (streamable HTTP) instead of standard input and
 output, so that one server can be shared. Every request has to carry the token, as
@@ -207,6 +214,8 @@ is given to answer: 60 unless the call says otherwise, up to 600.
 
 ## Development
 
+    git clone https://github.com/Jitter00/multivendor-netconf-mcp
+    cd multivendor-netconf-mcp
     uv sync
     uv run ruff check
     uv run pytest
