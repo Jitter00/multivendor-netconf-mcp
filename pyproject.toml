@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.12,<2", "ncclient>=0.6.15", "netmiko>=4.3,<5", "pyang>=2.6,<3"]
+dependencies = ["anyio>=4", "mcp>=1.12,<2", "ncclient>=0.6.15", "netmiko>=4.3,<5", "pyang>=2.6,<3"]
 
 [project.scripts]
 multivendor-netconf-mcp = "multivendor_netconf_mcp.server:main"

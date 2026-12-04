@@ -1,7 +1,10 @@
 """What every part of the server shares: the device list, the platforms, a NETCONF session."""
+import json
 import logging
 import os
 import re
+import sys
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,11 +13,16 @@ import paramiko
 from lxml import etree
 from ncclient import manager, transport, xml_
 from ncclient.operations import RaiseMode, RPCError
+from ncclient.transport.errors import AuthenticationError
 
 # ncclient logs every message it sends and receives, configuration included.
 logging.getLogger("ncclient").setLevel(logging.WARNING)
 DEVICES = {}
 DEVICES_FILE = ""
+DEVICES_READ = None    # the file's modification time when it was last read
+DEVICES_LOCK = threading.Lock()
+# How long a router is given to answer one request, unless the call says otherwise.
+TIMEOUT, TIMEOUT_MAX = 60, 600
 BASE = "urn:ietf:params:xml:ns:netconf:base:1.0"
 # The confirming commit comes from a later session and has to name the pending one.
 PERSIST = "multivendor-netconf-mcp"
@@ -76,6 +84,7 @@ KEY_LEAF = re.compile(r"(^|-)(name|number|index|first)$|^id$|-address$")
 # IOS XR resets an SSH connection that follows another within about a second, unless
 # `ssh server rate-limit` is raised; this server opens one per call.
 ATTEMPTS, PAUSE = 4, 1.5
+RESET_WITHIN = 5        # seconds: a reset comes at once
 # Where a router's host key is looked up, unless its entry names another file.
 KNOWN_HOSTS = "~/.ssh/known_hosts"
 PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False,
@@ -89,7 +98,51 @@ def state():
                                "~/.local/state/multivendor-netconf-mcp")).expanduser()
 
 
+def read_devices(path):
+    """The device list in a file: {name: {"host": ..., "platform": ..., ...}}."""
+    with open(path, encoding="utf-8") as stream:
+        devices = json.load(stream)
+    if not isinstance(devices, dict) or not all(isinstance(entry, dict)
+                                                for entry in devices.values()):
+        raise ValueError("the device list has to be a JSON object of one object per router")
+    return devices
+
+
+def refresh():
+    """Read the device list again if its file has changed since it was read, so that a
+    router can be added or changed without restarting the server. A file that cannot be
+    read or is not a device list leaves the list as it was."""
+    if not DEVICES_FILE:
+        return
+    global DEVICES_READ
+    with DEVICES_LOCK:
+        changed = None
+        try:
+            changed = os.stat(DEVICES_FILE).st_mtime_ns
+            if changed == DEVICES_READ:
+                return
+            devices = read_devices(DEVICES_FILE)
+        except (OSError, ValueError) as error:
+            if DEVICES_READ is None:            # at start there is no list to keep
+                raise
+            print(f"{DEVICES_FILE} was not read again, the device list stays as it was: "
+                  f"{error}", file=sys.stderr)
+            DEVICES_READ = changed or DEVICES_READ      # said once per change of the file
+            return
+        DEVICES.clear()
+        DEVICES.update(devices)
+        DEVICES_READ = changed
+
+
+def seconds(timeout):
+    """A call's timeout, checked."""
+    if not 1 <= timeout <= TIMEOUT_MAX:
+        raise ValueError(f"timeout is 1 to {TIMEOUT_MAX} seconds, not {timeout}")
+    return timeout
+
+
 def device(router):
+    refresh()
     if router not in DEVICES:
         raise ValueError(f"Router {router} is not in the device list.")
     entry = DEVICES[router]
@@ -152,7 +205,7 @@ class HostKeyRefused(Exception):
     """The router's host key is not the one expected. Trying again does not change it."""
 
 
-def connect(entry, platform, how, port, known):
+def connect(entry, platform, how, port, known, timeout=TIMEOUT):
     """A NETCONF session. ncclient's own connect is not used: for the Cisco platforms it
     accepts any host key, whatever it is told. Here the router's key is compared with
     `known`, the keys of the known_hosts file, before the login is sent; None for no check."""
@@ -186,11 +239,11 @@ def connect(entry, platform, how, port, known):
         if session.transport:
             session.close()
         raise
-    return manager.Manager(session, handler, timeout=60)
+    return manager.Manager(session, handler, timeout=timeout)
 
 
 @contextmanager
-def netconf(router):
+def netconf(router, timeout=TIMEOUT):
     entry, platform = device(router)
     how = login(router)
     port = entry.get("port", 830)
@@ -201,15 +254,20 @@ def netconf(router):
             raise RuntimeError(f"Connection error to {router}: " + UNKNOWN_HOST.format(
                 host=entry["host"], port=port, file=how["known_hosts"]))
     for attempt in range(ATTEMPTS):
+        started = time.monotonic()
         try:
-            session = connect(entry, platform, how, port, known)
+            session = connect(entry, platform, how, port, known, timeout)
             if platform.get("junos"):           # Junos sends warnings as rpc-errors
                 session.raise_mode = RaiseMode.ERRORS
             break
         except HostKeyRefused as error:
             raise RuntimeError(f"Connection error to {router}: {error}") from error
         except Exception as error:  # noqa: BLE001  ncclient raises several unrelated types
-            if attempt == ATTEMPTS - 1:
+            # A connection the router resets is refused at once and worth another try. A
+            # login it does not take, or a router that does not answer, is not.
+            again = (not isinstance(error, AuthenticationError)
+                     and time.monotonic() - started < RESET_WITHIN)
+            if not again or attempt == ATTEMPTS - 1:
                 raise RuntimeError(f"Connection error to {router}: {error}") from error
             time.sleep(PAUSE)
     try:

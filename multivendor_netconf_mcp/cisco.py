@@ -89,7 +89,7 @@ def confirm(router_name, comment):
     return f"Commit confirmed on {router_name}."
 
 
-def command(router_name, command, format="text"):
+def command(router_name, command, format="text", timeout=core.TIMEOUT):
     """Run one exec command on the SSH command line."""
     entry, platform = core.device(router_name)
     how = core.login(router_name)
@@ -116,7 +116,7 @@ def command(router_name, command, format="text"):
                                    f"{why.format(**where) or error}") from error
             time.sleep(core.PAUSE)
     try:
-        out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=60)
+        out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=timeout)
         return out or "(no output)"
     finally:
         ssh.disconnect()
@@ -152,10 +152,10 @@ def facts(router_name):
     return read_facts(name, "\n".join(command(router_name, each) for each in FACTS_FROM[name]))
 
 
-def state(router_name, filter_xml):
+def state(router_name, filter_xml, timeout=core.TIMEOUT):
     """Operational state over NETCONF: a <get> limited by a subtree filter."""
     subtree = ("subtree", etree.tostring(core.parse(filter_xml, "filter_xml")).decode())
-    with core.netconf(router_name) as session:
+    with core.netconf(router_name, timeout) as session:
         try:
             reply = session.get(filter=subtree).data_ele
         except RPCError as error:
