@@ -179,3 +179,27 @@ def test_calls_for_one_router_take_their_turn_and_others_do_not_wait(server, rou
     for thread in threads:
         thread.join()
     assert most == {"j1": 1, "x1": 1, "all": 2}
+
+
+def test_a_router_that_does_not_answer_in_time_is_an_error_that_names_it(server, routers,
+                                                                         monkeypatch):
+    from ncclient.operations.errors import TimeoutExpiredError
+    from netmiko.exceptions import ReadTimeout
+
+    def slow(error):
+        def command(router, command, format="text", timeout=60):
+            raise error
+        for module in set(server.DRIVERS.values()):
+            monkeypatch.setattr(module, "command", command)
+
+    slow(TimeoutExpiredError("ncclient timed out while waiting for an rpc reply."))
+    assert server.execute_command("j1", "show route", timeout=5).startswith(
+        "Error on j1: no answer within 5 seconds.")
+    slow(ReadTimeout("Pattern not detected"))
+    assert server.execute_command("x1", "show ip route").startswith(
+        "Error on x1: no answer within 60 seconds.")
+    answer = server.execute_command_batch(["j1", "x1"], "show version", timeout=7)
+    assert answer.count("no answer within 7 seconds") == 2
+    monkeypatch.setattr(server.junos, "change", lambda *a: (_ for _ in ()).throw(
+        TimeoutExpiredError("timed out")))
+    assert "what it did with it is not known" in server.load_and_commit_config("j1", "set x")

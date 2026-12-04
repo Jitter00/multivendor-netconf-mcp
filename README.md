@@ -196,7 +196,9 @@ For a change:
 - `comment` goes into the router's commit log.
 
 `get_config`, `get_state` and the two command tools take a `timeout`, the seconds a router
-is given to answer: 60 unless the call says otherwise, up to 600.
+is given to answer: 60 unless the call says otherwise, up to 600. A router that does not
+answer in time gives `Error on <router>: no answer within N seconds`; the request may
+still be running there.
 
 ## Limits
 
