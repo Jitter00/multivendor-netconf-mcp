@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* batch commands, per-call timeouts, a device list read again, and HTTP ([f97be19](https://github.com/Jitter00/multivendor-netconf-mcp/commit/f97be190a2876b9f4f1e1ecc592a57e008ee03ae))
+* batch commands, per-call timeouts, a device list read again, and HTTP ([47cc511](https://github.com/Jitter00/multivendor-netconf-mcp/commit/47cc511abb06049011ee0dde46fe89987040bf13))
+
 ## [0.2.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.1.0...v0.2.0) (2026-12-04)
 
 
