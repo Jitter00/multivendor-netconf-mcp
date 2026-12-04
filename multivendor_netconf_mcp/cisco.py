@@ -89,6 +89,12 @@ def confirm(router_name, comment):
     return f"Commit confirmed on {router_name}."
 
 
+# How the command line says it did not take a command: a line that starts with one of
+# these, under a caret that points at the word it stopped at.
+REFUSED = re.compile(r"^\s*% ?(Invalid input|Incomplete command|Ambiguous command|"
+                     r"Unknown command|Bad \S+ command|Unrecognized command)", re.M)
+
+
 def command(router_name, command, format="text", timeout=core.TIMEOUT):
     """Run one exec command on the SSH command line."""
     entry, platform = core.device(router_name)
@@ -117,6 +123,8 @@ def command(router_name, command, format="text", timeout=core.TIMEOUT):
             time.sleep(core.PAUSE)
     try:
         out = ssh.send_command(command, expect_string=r"[>#]\s*$", read_timeout=timeout)
+        if REFUSED.search(out):                 # the command line's own answer, not output
+            return f"Error on {router_name}: {' '.join(out.split())}"
         return out or "(no output)"
     finally:
         ssh.disconnect()

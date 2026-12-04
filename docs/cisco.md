@@ -70,6 +70,9 @@ configuration through several models, and the dry run compares one of them.
 - The server refuses a command with a pipe, which stops `| redirect`, `| tee`, `| append`
   and `| file`. Any other exec command is passed to the router as it comes, including the
   ones above that write files with no pipe.
+- A command the command line does not take (`% Invalid input`, `% Incomplete command`,
+  `% Ambiguous command`) is returned as an error, like one Junos refuses. A command that
+  ran and has nothing to show (`% BGP not active`) is output.
 - `format` and `compare_rollback` are for Junos; these platforms give text from commands
   and XML from `get_config`.
 - `get_facts` reads `show version` (and on IOS XR `show inventory` and the hostname)

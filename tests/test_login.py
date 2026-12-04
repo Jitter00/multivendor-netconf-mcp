@@ -259,3 +259,27 @@ def test_only_a_connection_that_is_reset_at_once_is_tried_again(routers, monkeyp
     assert fail(OSError("Connection reset by peer"), 0.1) == core.ATTEMPTS
     assert fail(AuthenticationError("no"), 0.1) == 1
     assert fail(OSError("key cannot be used for signing"), 60) == 1
+
+
+@pytest.mark.parametrize("out,refused", [
+    ("           ^\n% Invalid input detected at '^' marker.\n", True),
+    ("\n                        ^\n% Invalid input detected at '^' marker.", True),
+    ("% Incomplete command.\n", True),
+    ("% Ambiguous command:  \"sh i\"", True),
+    ("Gi2   up   up   % Invalid input detected", False),      # a description may say it
+    ("interface GigabitEthernet2\n description % Invalid input\n", False),
+    ("% BGP not active\n", False),                # the command ran; that is its answer
+    ("Neighbor  V  AS\n10.0.2.2  4  65002", False),
+])
+def test_a_command_the_command_line_did_not_take_is_an_error(routers, monkeypatch, out,
+                                                             refused):
+    class Ssh:
+        def send_command(self, *a, **kw):
+            return out
+
+        def disconnect(self):
+            pass
+
+    monkeypatch.setattr(cisco, "ConnectHandler", lambda **kw: Ssh())
+    name = routers("x", platform="iosxe", password="p", host_key_check=False)
+    assert cisco.command(name, "show bogus").startswith("Error on x: ") is refused
