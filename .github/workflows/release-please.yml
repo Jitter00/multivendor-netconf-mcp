@@ -59,12 +59,14 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      # `|| '{}'` below: GitHub works out a step's env even when its `if` skips the step, and
+      # with no release pull request there is no JSON to read.
       - name: Run CI on the release pull request
         if: steps.release.outputs.prs_created == 'true'
         id: ci
         env:
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
-          NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
+          NUMBER: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
         run: |
           set -eu
           head=$(gh pr view "$NUMBER" --json headRefOid --jq .headRefOid)
@@ -86,7 +88,7 @@ jobs:
       - name: Merge the release pull request
         if: steps.release.outputs.prs_created == 'true'
         env:
-          NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
+          NUMBER: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
           HEAD: ${{ steps.ci.outputs.head }}
         run: |
           set -eu
