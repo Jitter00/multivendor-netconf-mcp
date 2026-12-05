@@ -74,14 +74,16 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
             session.discard_changes()
             session.edit_config(target="candidate", config=config)
             before = core.read(session, "running", platform)
-            held = diff.changes(before, core.read(session, "candidate", platform), platform, lists)
+            wanted = core.read(session, "candidate", platform)
+            held = diff.changes(before, wanted, platform, lists)
             if dry_run:
                 note = ("" if held else
                         " The configuration already holds this: nothing would change.")
                 return (f"Dry run: accepted by {router_name}. The switch checks the rest "
                         f"when it commits.{note}\nChanges:\n" + "\n".join(held))
             if timed:
-                token = rollback.arm(router_name, config, before, confirm_timeout_secs)
+                token = rollback.arm(router_name, config, before, confirm_timeout_secs,
+                                     diff.changes(before, wanted, platform))
                 # Last, so that the timer starts as near to the commit as can be.
                 core.edit(session, None, job(router_name, confirm_timeout_secs))
             session.commit()

@@ -88,15 +88,29 @@ def restore_config(before_xml, now_xml, touched, platform):
     return config
 
 
-def arm(router, config, before_xml, seconds):
-    """Record a timed commit that is about to be made and start its watchdog."""
+def still_there(known, now_xml, platform):
+    """The lines of a recorded change that the configuration still holds, where the whole
+    configuration is put back and not the parts the change touched. A switch that put it
+    back by itself may differ from before in what it derives (an empty container here, a
+    default there): that is not the change, and restoring once more does not take it away.
+    A record written before changes were kept with it counts every difference."""
+    lines = diff.changes(known["before"], now_xml, platform)
+    own = known.get("lines")
+    return lines if own is None else [line for line in lines if line in own]
+
+
+def arm(router, config, before_xml, seconds, lines=None):
+    """Record a timed commit that is about to be made and start its watchdog. `lines` is
+    the change as diff.changes() lists it without list keys from the models, for a
+    platform whose watchdog compares whole configurations."""
     token = secrets.token_hex(8)
     touched = [list(part) for part in dict.fromkeys(
         (top.tag, child.tag) for top in config for child in top)]
     path = records() / f"{router}.json"
     path.touch(mode=0o600)
     path.write_text(json.dumps({"router": router, "token": token, "touched": touched,
-                                "deadline": time.time() + seconds, "before": before_xml}))
+                                "deadline": time.time() + seconds, "before": before_xml,
+                                **({} if lines is None else {"lines": lines})}))
     with open(records() / "watchdog.log", "a") as log:
         subprocess.Popen([sys.executable, "-m", "multivendor_netconf_mcp", "-f",
                           core.DEVICES_FILE, "--watch", router, token],
@@ -124,7 +138,7 @@ def watch(router, token):
                 if platform.get("restore_commands"):
                     # The whole configuration goes back there, and EOS gives the entries
                     # of a list in no fixed order: compared as the change list does.
-                    config = diff.changes(known["before"], now_xml, platform) or None
+                    config = still_there(known, now_xml, platform) or None
                 else:
                     config = restore_config(known["before"], now_xml, known["touched"],
                                             platform)

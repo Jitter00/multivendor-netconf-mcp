@@ -166,6 +166,22 @@ def test_the_watchdog_tells_a_restored_configuration_in_any_order():
     assert EOS["restore_commands"] and not diff.changes(before, now, EOS)
 
 
+def test_the_watchdog_looks_for_the_change_and_not_for_any_difference():
+    """After its own rollback a cEOS-lab 4.35.0F switch had lost an empty container that
+    the change never touched. The watchdog took that for the change, restored eight times
+    and gave up."""
+    before, changed = reply(), reply("<description>to eos2</description>")
+    known = {"before": before, "lines": diff.changes(before, changed, EOS)}
+    assert known["lines"] == ["+ interfaces interface[Ethernet1] config description = to eos2"]
+    assert rollback.still_there(known, changed, EOS) == known["lines"]
+    derived = reply("<mtu>9000</mtu>")          # differs from before, but not by the change
+    assert diff.changes(before, derived, EOS) and not rollback.still_there(known, derived, EOS)
+    both = reply("<description>to eos2</description><mtu>9000</mtu>")
+    assert rollback.still_there(known, both, EOS) == known["lines"]
+    # A record from 0.4.0 holds no lines: every difference counts, as it did.
+    assert rollback.still_there({"before": before}, derived, EOS)
+
+
 def test_restore_names_each_part_under_its_own_top():
     touched = [[f"{{{IF}}}interfaces", f"{{{IF}}}interface"],
                [f"{{{NI}}}network-instances", f"{{{NI}}}network-instance"]]
