@@ -82,7 +82,7 @@ software upgrade. The second command is the MCP server, on stdio. For an MCP cli
 
     {"mcpServers": {"netconf": {
       "command": "uvx",
-      "args": ["multivendor-netconf-mcp==0.3.2", "-f", "/path/to/devices.json"]}}}
+      "args": ["multivendor-netconf-mcp==0.4.0", "-f", "/path/to/devices.json"]}}}
 
 <!-- x-release-please-end -->
 

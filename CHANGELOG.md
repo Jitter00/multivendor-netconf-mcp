@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.2...v0.4.0) (2026-12-05)
+
+
+### Features
+
+* Arista EOS, with a rollback timer in the switch's own scheduler ([eae8480](https://github.com/Jitter00/multivendor-netconf-mcp/commit/eae8480ec5b863f4f28ecc07830752c2e132ba66))
+* Arista EOS, with a rollback timer in the switch's own scheduler ([2e8de33](https://github.com/Jitter00/multivendor-netconf-mcp/commit/2e8de33cea3ca704b855f6e6e6016648d4abeb9b))
+
 ## [0.3.2](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.1...v0.3.2) (2026-12-04)
 
 
