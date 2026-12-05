@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.0...v0.4.1) (2026-12-05)
+
+
+### Bug fixes
+
+* the EOS watchdog looks for the change, not for any difference ([588ec99](https://github.com/Jitter00/multivendor-netconf-mcp/commit/588ec9957a8d16d419f88e716b955462bc971135))
+* the EOS watchdog looks for the change, not for any difference ([6a0a600](https://github.com/Jitter00/multivendor-netconf-mcp/commit/6a0a600df1a93840d47292b08b2900fe05fc6751))
+
 ## [0.4.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.3.2...v0.4.0) (2026-12-05)
 
 
