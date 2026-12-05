@@ -1,4 +1,5 @@
-"""The server's own rollback, for platforms whose timer cannot be relied on (IOS XE)."""
+"""The server's own rollback, for platforms whose timer cannot be relied on: IOS XE, and
+Arista EOS, where the timer is a job the server leaves in the switch's scheduler."""
 import copy
 import json
 import secrets
@@ -36,12 +37,10 @@ def forget(router, token=None):
         (records() / f"{router}.json").unlink(missing_ok=True)
 
 
-def _model(reply_xml, platform):
-    """The element that holds the platform's model in a <get-config> reply."""
-    for top in core.parse(reply_xml, "the router's reply"):
-        if platform["tops"].match(top.tag):
-            return top
-    return None
+def _models(reply_xml, platform):
+    """The elements that hold the platform's model in a <get-config> reply, by their tag."""
+    return {top.tag: top for top in core.parse(reply_xml, "the router's reply")
+            if platform["tops"].match(top.tag)}
 
 
 def _same(one, other):
@@ -51,16 +50,22 @@ def _same(one, other):
 
 def restore_config(before_xml, now_xml, touched, platform):
     """A <config> that puts the touched parts of the model back as they were in before_xml,
-    or None when they already are. Each part is replaced whole; an entry that was not
+    or None when they already are. `touched` names each part by the tags of its top-level
+    element and of the part itself. Each part is replaced whole; an entry that was not
     there before is removed."""
-    old, new = _model(before_xml, platform), _model(now_xml, platform)
-    if old is None or new is None:
+    old, new = _models(before_xml, platform), _models(now_xml, platform)
+    if not old and not new:
         raise ValueError("the router's reply does not hold its configuration model")
-    top = etree.Element(old.tag)
-    for tag in touched:
-        was, now = old.findall(tag), new.findall(tag)
+    tops = {}
+    for part in touched:
+        if isinstance(part, str):               # a record written before parts named their top
+            part = [next(iter(old or new)), part]
+        above, tag = part
+        was = old[above].findall(tag) if above in old else []
+        now = new[above].findall(tag) if above in new else []
         if _same(was, now):
             continue
+        top = tops.setdefault(above, etree.Element(above))
         # A list's entries are told apart by their key; anything else is one container.
         keyed = (len(was) > 1 or len(now) > 1
                  or any(len(e) and core.KEY_LEAF.search(core.name(e[0])) for e in was + now))
@@ -76,17 +81,18 @@ def restore_config(before_xml, now_xml, touched, platform):
             back = copy.deepcopy(element)
             back.set(OPERATION, "replace")
             top.append(back)
-    if not len(top):
+    if not tops:
         return None
     config = etree.Element(f"{{{core.BASE}}}config", nsmap={"nc": core.BASE})
-    config.append(top)
+    config.extend(tops.values())
     return config
 
 
 def arm(router, config, before_xml, seconds):
     """Record a timed commit that is about to be made and start its watchdog."""
     token = secrets.token_hex(8)
-    touched = list(dict.fromkeys(child.tag for top in config for child in top))
+    touched = [list(part) for part in dict.fromkeys(
+        (top.tag, child.tag) for top in config for child in top)]
     path = records() / f"{router}.json"
     path.touch(mode=0o600)
     path.write_text(json.dumps({"router": router, "token": token, "touched": touched,
@@ -115,7 +121,13 @@ def watch(router, token):
         try:
             with core.netconf(router) as session:
                 now_xml = session.get_config("running", core.model_filter(platform)).data_xml
-                config = restore_config(known["before"], now_xml, known["touched"], platform)
+                if platform.get("restore_commands"):
+                    # The whole configuration goes back there, and EOS gives the entries
+                    # of a list in no fixed order: compared as the change list does.
+                    config = diff.changes(known["before"], now_xml, platform) or None
+                else:
+                    config = restore_config(known["before"], now_xml, known["touched"],
+                                            platform)
                 if config is None:
                     forget(router, token)
                     return say("the router restored the configuration by itself"
@@ -123,8 +135,11 @@ def watch(router, token):
                 say("the change is still in place after its timer: restoring")
                 with session.locked("candidate"):
                     session.discard_changes()
-                    session.edit_config(target="candidate", config=config,
-                                        error_option="rollback-on-error")
+                    if platform.get("restore_commands"):    # the whole configuration, as it
+                        core.edit(session, None, platform["restore_commands"])  # was saved
+                    else:
+                        session.edit_config(target="candidate", config=config,
+                                            error_option="rollback-on-error")
                     session.commit()
                 core.save(session, platform)
         except Exception as error:  # noqa: BLE001  keep trying: nobody else will undo it

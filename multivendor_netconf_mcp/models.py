@@ -9,7 +9,7 @@ from ncclient.operations import RPCError
 from . import core
 
 MONITORING = "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring"
-NEEDS = re.compile(r"^\s*(?:import|include)\s+([\w.-]+)\s*[{;]", re.M)
+NEEDS = re.compile(r"""^\s*(?:import|include)\s+["']?([\w.-]+)["']?\s*[{;]""", re.M)
 _LISTS = {}
 
 
@@ -74,7 +74,10 @@ def list_keys(modules, wanted, local=False):
             if child.keyword in ("choice", "case"):         # not elements of their own
                 walk(child, where)
                 continue
-            namespace = child.i_module.search_one("namespace").arg
+            module = child.i_module
+            if module.keyword == "submodule":   # its namespace is its module's
+                module = ctx.get_module(module.search_one("belongs-to").arg)
+            namespace = module.search_one("namespace").arg
             here = f"{where}/{child.arg}" if local else f"{where}/{{{namespace}}}{child.arg}"
             if child.keyword == "list":
                 key = child.search_one("key")

@@ -8,7 +8,7 @@ it commits whatever it is given.
 
 devices.json:  {"xe1": {"host": "192.0.2.21", "platform": "iosxe",
                         "username": "netconf", "password": "..."}}
-"platform" is "iosxe", "iosxr" or "junos". Optional per router: "port" (830) and "ssh_port"
+"platform" is "eos", "iosxe", "iosxr" or "junos". Optional per router: "port" (830) and "ssh_port"
 (22, for show commands); "password_env", the environment variable that holds the password,
 or "key_file"; without a password the login is by SSH key, from the agent or the user's own
 keys. A router's host key has to be in the known_hosts file ("known_hosts" names another
@@ -29,6 +29,10 @@ under `router bgp` in place). For that platform the server keeps the configurati
 before a timed commit, and starts a watchdog of its own (this file run with --watch) that
 outlives the server: when the timer has run out and the change was not confirmed, it puts
 back the parts of the configuration the change touched, if the router has not.
+
+Arista EOS has no confirmed commit over NETCONF. There a timed commit carries a job for the
+switch's own scheduler, which puts back a copy of the configuration when the timer runs
+out; the same watchdog looks afterwards and loads the copy if the switch did not.
 
     multivendor-netconf-mcp -f devices.json --models
 
@@ -63,10 +67,10 @@ from mcp.server.fastmcp import FastMCP
 from ncclient.operations.errors import TimeoutExpiredError
 from netmiko.exceptions import ReadTimeout
 
-from . import cisco, core, filters, junos, models, rollback
+from . import cisco, core, eos, filters, junos, models, rollback
 
 mcp = FastMCP("netconf")
-DRIVERS = {"junos": junos, "iosxe": cisco, "iosxr": cisco}
+DRIVERS = {"eos": eos, "junos": junos, "iosxe": cisco, "iosxr": cisco}
 READ_ONLY = False       # --read-only: no tool that changes a router, and show commands only
 CHANGING = ("load_and_commit_config", "confirm_commit")
 BATCH = 10              # how many routers a batch talks to at a time
@@ -129,6 +133,7 @@ def get_config(router_name: str, filter_xml: str = "", format: str = "xml",
     on Junos: <configuration><interfaces/></configuration>
     on IOS XE: <native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"><interface/></native>
     on IOS XR: <interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XR-um-interface-cfg"/>
+    on EOS: <interfaces xmlns="http://openconfig.net/yang/interfaces"/>
     Without one, the whole configuration is returned; on IOS XR that shows every setting
     twice, and the Cisco-IOS-XR-um-* elements are the ones to use. Read the part you mean to
     change first: the change has to use the same element names.
@@ -168,7 +173,7 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
                     head: int = 0, tail: int = 0, count: bool = False,
                     format: str = "text", timeout: int = core.TIMEOUT) -> str:
     """Run one exec command on a router's command line and return its output, for example
-    'show interfaces description', or for BGP 'show ip bgp summary' on IOS XE and
+    'show interfaces description', or for BGP 'show ip bgp summary' on IOS XE and EOS and
     'show bgp summary' on IOS XR and Junos.
 
     Pipes (`|`) are not accepted on any platform: the server filters the output itself, the
@@ -178,7 +183,7 @@ def execute_command(router_name: str, command: str, include: str = "", exclude: 
     head / tail: only the first / last that many lines of what is left.
     count=true: only how many lines are left.
     format: on Junos "xml" or "json" gives the command's structured output; "text" is what
-        the command line prints. The Cisco platforms give text only.
+        the command line prints. The Cisco platforms and EOS give text only.
     timeout: how many seconds the router is given to answer (60; up to 600). Raise it for
         a command that is slow on a large table.
     For the configuration use get_config, not a show command. For the same command on
@@ -242,10 +247,10 @@ def get_facts(router_name: str) -> str:
 
 @tool
 def get_state(router_name: str, filter_xml: str, timeout: int = core.TIMEOUT) -> str:
-    """Operational state as XML, over NETCONF, on IOS XE and IOS XR. `filter_xml` is a
+    """Operational state as XML, over NETCONF, on IOS XE, IOS XR and EOS. `filter_xml` is a
     subtree filter in one of the router's operational models and is required, for example
     on IOS XE: <interfaces-state xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces"/>
-    on IOS XR: <interfaces xmlns="http://openconfig.net/yang/interfaces"/>
+    on IOS XR and EOS: <interfaces xmlns="http://openconfig.net/yang/interfaces"/>
     On Junos use execute_command with format="xml": every show command has structured
     output there.
     timeout: how many seconds the router is given to answer (60; up to 600)."""
@@ -279,6 +284,12 @@ def load_and_commit_config(router_name: str, config_text: str, dry_run: bool = F
             <description>to xr2</description>
           </interface>
         </interfaces>
+    On EOS, in the OpenConfig models:
+        <interfaces xmlns="http://openconfig.net/yang/interfaces">
+          <interface><name>Ethernet1</name>
+            <config><description>to eos2</description></config>
+          </interface>
+        </interfaces>
     On Junos, <configuration> as get_config returns it, or lines of set commands:
         set interfaces ge-0/0/0 description "to vsrx1"
         delete protocols bgp group ebgp neighbor 10.0.1.1 shutdown
@@ -288,13 +299,15 @@ def load_and_commit_config(router_name: str, config_text: str, dry_run: bool = F
     (xmlns:nc="urn:ietf:params:xml:ns:netconf:base:1.0").
     get_config shows only what is configured. A setting that is not there yet usually has
     the name of its command: a BGP neighbour is shut down with <shutdown/> inside its
-    <neighbor> element on both platforms. The dry run tells you if a name is wrong.
+    <neighbor> element on both Cisco platforms. The dry run tells you if a name is wrong.
 
     dry_run=true loads the change into the candidate configuration, has the router validate
     it, returns what would differ from the running configuration, and discards it.
     confirm_timeout_secs > 0 makes it a confirmed commit: the router restores the previous
     configuration by itself after that many seconds unless confirm_commit is called first.
     Junos counts the timer in minutes, so the seconds are rounded up to whole minutes.
+    On EOS the timer is 10 seconds at least, the dry run finds only what the model refuses,
+    and a commit lists under "Not applied" what the switch answered ok to and left out.
     comment goes into the router's commit log, where the platform has one (Junos)."""
     return driver(router_name).change(router_name, config_text, dry_run,
                                       confirm_timeout_secs, comment)

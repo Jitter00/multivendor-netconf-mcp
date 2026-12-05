@@ -1,4 +1,5 @@
 """What every part of the server shares: the device list, the platforms, a NETCONF session."""
+import copy
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import paramiko
 from lxml import etree
 from ncclient import manager, transport, xml_
 from ncclient.operations import RaiseMode, RPCError
-from ncclient.transport.errors import AuthenticationError
+from ncclient.transport.errors import AuthenticationError, TransportError
 
 # ncclient logs every message it sends and receives, configuration included.
 logging.getLogger("ncclient").setLevel(logging.WARNING)
@@ -26,6 +27,11 @@ TIMEOUT, TIMEOUT_MAX = 60, 600
 BASE = "urn:ietf:params:xml:ns:netconf:base:1.0"
 # The confirming commit comes from a later session and has to name the pending one.
 PERSIST = "multivendor-netconf-mcp"
+
+# On EOS: where the configuration is copied to before a timed commit, and the name of the
+# scheduler job that puts it back.
+EOS_COPY, EOS_JOB = "flash:netconf-mcp-rollback.cfg", "netconf-mcp-rollback"
+EOS_RPC = "http://arista.com/yang/rpc/netconf"
 
 # Per platform:
 #   tops    which top-level elements a change may have. The routers show one configuration
@@ -42,6 +48,24 @@ PERSIST = "multivendor-netconf-mcp"
 #           example after the timer has already undone the change. It refuses to validate
 #           while a confirmed commit is pending, which tells the two apart.
 PLATFORMS = {
+    # Arista EOS shows its configuration through the OpenConfig models. Its NETCONF has no
+    # confirmed commit (it answers "ok" to one and commits for good), so the timer is a job
+    # in the switch's scheduler that puts back a copy of the configuration: see eos.py.
+    "eos": {
+        "ncclient": "default", "netmiko": "arista_eos",
+        "tops": re.compile(r"^\{http://openconfig\.net/yang/[^}]+\}"),
+        "tops_hint": "an element of an OpenConfig model",
+        "filter": None,
+        "models": re.compile(r"^(openconfig|arista)-"),
+        "named": True,
+        "save": ('<copy-config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><target>'
+                 "<startup/></target><source><running/></source></copy-config>"),
+        "own_rollback": True,
+        # What the watchdog loads if the switch's own job did not put the copy back.
+        "restore_commands": ("rollback clean-config", f"copy {EOS_COPY} session-config"),
+        # OpenConfig keeps an entry's settings in <config>, whose first leaf repeats the key.
+        "plain": re.compile(r"^(config|state)$"),
+    },
     "iosxe": {
         "ncclient": "iosxe", "netmiko": "cisco_xe",
         "tops": re.compile(r"^\{http://cisco\.com/ns/yang/Cisco-IOS-XE-native\}native$"),
@@ -273,7 +297,10 @@ def netconf(router, timeout=TIMEOUT):
     try:
         yield session
     finally:
-        session.close_session()
+        try:
+            session.close_session()
+        except TransportError:                  # EOS closes a session whose edit it refused
+            pass
 
 
 def parse(text, what):
@@ -308,6 +335,21 @@ def name(element):
 def read(session, source, platform):
     """The platform's model in one of the router's configurations, as XML text."""
     return session.get_config(source, model_filter(platform)).data_xml
+
+
+def edit(session, config, commands=()):
+    """Load a change into the candidate. `commands` are lines for the switch's command
+    line that EOS applies in the same commit (its own addition to <edit-config>). The
+    server writes them; nothing a caller sends ends up there."""
+    if not commands:
+        return session.edit_config(target="candidate", config=config)
+    rpc = etree.Element(f"{{{BASE}}}edit-config")
+    etree.SubElement(etree.SubElement(rpc, f"{{{BASE}}}target"), f"{{{BASE}}}candidate")
+    rpc.append(copy.deepcopy(config) if config is not None else etree.Element(f"{{{BASE}}}config"))
+    lines = etree.SubElement(rpc, f"{{{EOS_RPC}}}commands")
+    for line in commands:
+        etree.SubElement(lines, f"{{{EOS_RPC}}}command").text = line
+    return session.dispatch(rpc)
 
 
 def model_filter(platform):
