@@ -62,8 +62,10 @@ saves.
   does not hold the change: a timed commit is not saved.
 - **The server looks afterwards.** Fifteen seconds after the timer its watchdog compares
   the configuration with the one from before the change, and loads the copy itself if the
-  switch did not. With the job taken out by hand, it restored the configuration 41 seconds
-  after a 15-second timer.
+  switch still holds a line of the change. With the job taken out by hand, it restored the
+  configuration 41 seconds after a 15-second timer. It looks for the change's own lines
+  only: a switch that put its configuration back can differ from before in what it derives
+  (an empty container was gone on one), and loading the copy again does not change that.
 - **While a timed commit is unconfirmed the server refuses another change**, from its own
   record. Somebody on the command line is not held back, and sees the job in the
   configuration (`show schedule summary`).
