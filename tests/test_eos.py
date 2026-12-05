@@ -152,6 +152,24 @@ def test_a_confirm_after_the_switch_rolled_back_is_refused(server, switch):
     assert "has restored the previous configuration" in server.confirm_commit("eos1")
 
 
+def test_a_change_that_changed_nothing_can_be_confirmed(server, switch):
+    """It was answered with "no confirmed commit is pending": the running configuration
+    was the one from before, which was taken for the job having run."""
+    switch.running = reply("<description>to eos2</description><mtu>9000</mtu>")
+    out = server.load_and_commit_config("eos1", DESC, confirm_timeout_secs=60)
+    assert out.startswith("Configuration committed on eos1.")
+    assert rollback.record("eos1")["lines"] == []
+    assert server.confirm_commit("eos1") == "Commit confirmed on eos1."
+    assert rollback.record("eos1") is None
+
+
+def test_a_confirm_looks_for_the_change_and_not_for_any_difference(server, switch):
+    """After the switch rolled back, something the change never touched may differ."""
+    server.load_and_commit_config("eos1", DESC, confirm_timeout_secs=60)
+    switch.running = switch.candidate = reply(neighbours=NEIGHBOUR % (3, 3))
+    assert "has restored the previous configuration" in server.confirm_commit("eos1")
+
+
 def test_what_the_switch_did_not_apply_is_said(server, switch):
     switch.ignores = "<mtu>9000</mtu>"
     out = server.load_and_commit_config("eos1", DESC)

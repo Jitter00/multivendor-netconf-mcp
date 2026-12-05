@@ -139,9 +139,11 @@ def confirm(router_name, comment):
             session.discard_changes()
             core.edit(session, None, (f"no schedule {core.EOS_JOB}",))
             session.commit()
-            # The switch's clock may be ahead of the server's: the job may have run.
+            # The switch's clock may be ahead of the server's: the job may have run. It has
+            # if none of the change's own lines is left. A change that changed nothing
+            # has no lines to look for, and is confirmed as any other.
             now = core.read(session, "running", platform)
-            if not diff.changes(record["before"], now, platform):
+            if record.get("lines") != [] and not rollback.still_there(record, now, platform):
                 return gone
             core.save(session, platform)
         except RPCError as error:
