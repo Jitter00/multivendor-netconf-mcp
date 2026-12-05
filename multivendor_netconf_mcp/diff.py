@@ -65,9 +65,11 @@ def _label(name, entry, keys):
     return f"{name}[{written(key, ']')}]", key
 
 
-def compare(old, new, path, out, lists=None, where="", key_leaf=core.KEY_LEAF, local=False):
+def compare(old, new, path, out, lists=None, where="", key_leaf=core.KEY_LEAF, local=False,
+            plain=None):
     """`lists` holds the keys of every list in the model, by the path of its element (see
-    read_models), and `where` is the path of the element being compared."""
+    read_models), and `where` is the path of the element being compared. `plain` matches the
+    names of elements that are never list entries, whatever their first leaf."""
     tags = []
     for parent in (old, new):
         for child in (parent if parent is not None else ()):
@@ -91,7 +93,8 @@ def compare(old, new, path, out, lists=None, where="", key_leaf=core.KEY_LEAF, l
         # Where the model does not say (it is not known, or does not hold this element): a
         # list when it has several entries, or a first leaf that is named as keys are.
         keyed = (keys is not None or len(olds) > 1 or len(news) > 1
-                 or any(len(c) and key_leaf.search(core.name(c[0])) for c in olds + news))
+                 or any(len(c) and key_leaf.search(core.name(c[0])) for c in olds + news)
+                 and not (plain and plain.search(name)))
         was, now = {}, {}
         for entries, by_label in ((olds, was), (news, now)):
             for entry in entries:
@@ -103,7 +106,7 @@ def compare(old, new, path, out, lists=None, where="", key_leaf=core.KEY_LEAF, l
                     whole = before is None or after is None
                     if element is not None and not len(element) and whole:
                         out.append(" ".join([sign, *path, label]))
-                compare(before, after, [*path, label], out, lists, here, key_leaf, local)
+                compare(before, after, [*path, label], out, lists, here, key_leaf, local, plain)
 
 
 def _flags(root):
@@ -136,5 +139,5 @@ def changes(running_xml, candidate_xml, platform, lists=None):
         local = bool(platform.get("local_paths"))
         compare(old.find(tag), new.find(tag), path, out, lists,
                  f"/{etree.QName(tag).localname if local else tag}",
-                 platform.get("key_leaf", core.KEY_LEAF), local)
+                 platform.get("key_leaf", core.KEY_LEAF), local, platform.get("plain"))
     return out

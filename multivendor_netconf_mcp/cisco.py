@@ -140,8 +140,12 @@ FACTS = {
               # the chassis, among the cards and ports of `show inventory`
               "serial": r'^NAME: "Rack 0".*\n.*SN: (\S+)', "hostname": r"^hostname (\S+)",
               "uptime": r" uptime is (.+)"},
+    "eos": {"version": r"^Software image version: (\S+)", "model": r"\AArista (.+)",
+            "serial": r"^Serial number: (\S+)", "hostname": r"^Hostname: (\S+)",
+            "uptime": r"^Uptime: (.+)"},
 }
-FACTS_FROM = {"iosxe": ("show version",),
+FACTS_FROM = {"eos": ("show version", "show hostname"),
+              "iosxe": ("show version",),
               "iosxr": ("show version", "show inventory", "show running-config hostname")}
 
 

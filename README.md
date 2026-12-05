@@ -11,13 +11,14 @@ confirmed.
 | Juniper Junos | vSRX, Junos 20.4R3 | [docs/junos.md](docs/junos.md) |
 | Cisco IOS XE | Catalyst 8000V, IOS XE 17.13.1 | [docs/cisco.md](docs/cisco.md) |
 | Cisco IOS XR | IOS XRv 9000, IOS XR 7.11.1 | [docs/cisco.md](docs/cisco.md) |
+| Arista EOS | cEOS-lab, EOS 4.35.0F | [docs/arista.md](docs/arista.md) |
 
 > **Status: early.** Each platform was tried on one release, on virtual routers, and on
 > nothing else. It is not a server for any NETCONF device: every vendor's NETCONF differs
-> enough to need code of its own, and a fourth platform means writing that code. The
+> enough to need code of its own, and another platform means writing that code. The
 > server applies no rules of its own: it commits whatever it is given. Whoever puts it in
 > front of real routers is responsible for validating it there first, with their own
-> tests. Not affiliated with Juniper or Cisco.
+> tests. Not affiliated with Juniper, Cisco or Arista.
 
 ## Why this exists
 
@@ -35,10 +36,10 @@ They were seen at commit `2fb721a` of junos-mcp-server, against vSRX on Junos 20
 | What a dry run returns | The text of `show \| compare`. A program has to parse indentation, braces and quoted names to know what changed. | One line per changed leaf, as its path with list keys: `+ interfaces interface[ge-0/0/0] description = to vsrx1`. The same lines whether the change was written as XML or as set commands. |
 | Pipes in a show command | Passed to the router, which honours `display` and `compare` and drops `match`, `except`, `count`, `last` and the rest without saying so. The agent gets the whole output. (PyEZ's `cli()` documents this.) | Refused, with the reason. The server filters the output itself: `include`, `exclude`, `head`, `tail` and `count` parameters, the same on every platform. |
 | A confirmed commit that is still pending | Told by `<commit-confirmed>` in the commit history, which Junos 20.4 does not have. On that release a pending commit is not seen without a patch. | Told the same way, with a documented fallback for releases without the element (`"legacy_pending": true`). |
-| Vendors | Junos. | Junos, Cisco IOS XE and Cisco IOS XR, with the same tools and the same change lines. |
+| Vendors | Junos. | Junos, Cisco IOS XE, Cisco IOS XR and Arista EOS, with the same tools and the same change lines. |
 
 Where this server differs by design (on Junos; the Cisco platforms are in
-[docs/cisco.md](docs/cisco.md)):
+[docs/cisco.md](docs/cisco.md), Arista EOS in [docs/arista.md](docs/arista.md)):
 
 - **The change list is worked out from the configuration, not from text.** The server
   loads the change into the candidate, has the router check it (`commit check`), then
@@ -62,7 +63,7 @@ list, which the agent cannot do.
 
 Needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). NETCONF has to be on:
 `set system services netconf ssh` on Junos, and see [docs/cisco.md](docs/cisco.md) for
-IOS XE and IOS XR.
+IOS XE and IOS XR, [docs/arista.md](docs/arista.md) for EOS.
 
 Write a `devices.json` that lists your routers (below), then:
 
@@ -97,19 +98,19 @@ runs whatever release is newest.
 | Field | Meaning |
 |---|---|
 | `host`, `username` | where and as whom to log in |
-| `platform` | `junos`, `iosxe` or `iosxr` |
+| `platform` | `junos`, `iosxe`, `iosxr` or `eos` |
 | `password_env` | the name of an environment variable that holds the password, so that it is not in the file |
 | `password` | the password itself. Prefer `password_env`, or keys |
 | `key_file` | a private key to log in with. With neither a password nor this, the login uses your SSH agent and your own keys |
 | `ssh_config` | an OpenSSH configuration file to read for this router (`HostName`, `User`, `IdentityFile`, `ProxyCommand`) |
 | `known_hosts` | the file the router's host key is looked up in, instead of the `known_hosts` file in your `.ssh` folder |
 | `host_key_check` | `false` turns host key checking off. For labs only |
-| `port`, `ssh_port` | NETCONF port (830) and, on the Cisco platforms, the SSH port for show commands (22) |
+| `port`, `ssh_port` | NETCONF port (830) and, on the Cisco platforms and EOS, the SSH port for show commands (22) |
 | `legacy_pending` | `true` for Junos releases whose commit history has no `<commit-confirmed>` element (20.4). Without it the server finds nothing pending there and refuses to confirm |
 
-On the Cisco platforms the server logs in twice, to NETCONF and to the SSH command line
-for show commands, with the same login. A key works for both on IOS XE; on IOS XR only a
-password was tried.
+On the Cisco platforms and EOS the server logs in twice, to NETCONF and to the SSH command
+line for show commands, with the same login. A key works for both on IOS XE; on IOS XR and
+EOS only a password was tried.
 
 ### Host keys
 
@@ -165,13 +166,14 @@ asked.
 | `execute_command` | one exec command, for example `show bgp summary`, with the output filtered by the server. On Junos also as XML or JSON (`format`) |
 | `execute_command_batch` | the same command on several routers at once, each router's output under its name |
 | `get_facts` | what a router is: hostname, model, software version, serial number, uptime |
-| `get_state` | operational state as XML over NETCONF, on IOS XE and IOS XR |
+| `get_state` | operational state as XML over NETCONF, on IOS XE, IOS XR and EOS |
 | `load_and_commit_config` | a dry run, a commit, or a commit the router undoes unless confirmed |
 | `confirm_commit` | makes a pending confirmed commit permanent |
 
 On Junos a change is `<configuration>` XML as `get_config` returns it, the configuration
 in braces (which is merged: it adds and changes, it does not remove), or lines of set
-commands. On the Cisco platforms it is XML in the router's own model.
+commands. On the Cisco platforms it is XML in the router's own model, and on EOS XML in
+the OpenConfig models.
 
     set interfaces ge-0/0/0 description "to vsrx1"
     delete protocols bgp group EBGP neighbor 10.0.1.1 shutdown
@@ -192,7 +194,9 @@ For a change:
 - `dry_run=true` loads it, has the router check it, returns what would change and discards
   it.
 - `confirm_timeout_secs` makes it a confirmed commit. Junos counts in minutes, so give
-  whole minutes (120); anything else is rounded up.
+  whole minutes (120); anything else is rounded up. EOS has no confirmed commit over
+  NETCONF: there the timer is a job the server leaves in the switch's scheduler, which
+  puts back a copy of the configuration ([docs/arista.md](docs/arista.md)).
 - `comment` goes into the router's commit log.
 
 `get_config`, `get_state` and the two command tools take a `timeout`, the seconds a router
@@ -205,11 +209,16 @@ still be running there.
 - **No rules.** Any change the login may make is committed, and any exec command without
   a pipe is passed to the router as it comes, `request system reboot` included. Give the login a Junos class
   that fits, and put a policy in front: [Holddown](https://github.com/Jitter00/holddown)
-  has adapters for this server (`junos_netconf`, `iosxe`, `iosxr`).
+  has adapters for this server (`junos_netconf`, `iosxe`, `iosxr`; none for `eos` yet).
 - **One session per call.** Every call logs in again. That took under a second on the lab
   routers; what takes long on IOS XR (about ten seconds for a dry run) is the router
   working on the candidate configuration.
 - **One release per platform, on virtual routers.** Nothing else was tried.
+- **On EOS the dry run and the timer are not the router's own.** EOS has no validate and no
+  confirmed commit over NETCONF. A dry run finds what the model refuses, not what the
+  switch refuses when it commits; the timer is a scheduler job on the switch that puts
+  back a copy of the whole configuration; and a commit can answer `ok` and apply less than
+  it was given, which the server reports. See [docs/arista.md](docs/arista.md).
 - **Groups are compared as written.** What a group changes where it is applied does not
   show under the places it applies to.
 - **Secrets are returned.** `get_config` gives the configuration as the router holds it,

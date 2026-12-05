@@ -239,7 +239,7 @@ def test_a_timed_commit_is_recorded_and_refuses_a_second(server, tmp_path, monke
     config = core.config_element(BGP, core.PLATFORMS["iosxe"])
     token = rollback.arm("xe1", config, RUNNING, 60)
     record = rollback.record("xe1")
-    assert record["touched"] == [NS + "router"] and record["before"] == RUNNING
+    assert record["touched"] == [[NS + "native", NS + "router"]] and record["before"] == RUNNING
     assert "unconfirmed change" in server.load_and_commit_config("xe1", BGP, dry_run=True)
     rollback.forget("xe1", "another-token")
     assert rollback.record("xe1") is not None
