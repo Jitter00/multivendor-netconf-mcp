@@ -5,18 +5,21 @@ name: Release
 #
 # On every push to main, release-please opens (or updates) a "release" pull request with
 # the next version, worked out from the Conventional Commit titles since the last release,
-# and a changelog. This workflow then runs CI on that pull request, merges it when CI has
-# passed, tags the version and creates the GitHub release, all in the same run. If CI
+# and a changelog. This workflow waits for CI on that pull request and merges it. That
+# merge is a push to main too, so the workflow runs again: this time release-please finds
+# the release pull request merged, tags the version and creates the GitHub release. If CI
 # fails, the pull request stays open for a person.
 #
 # With the repository variable PYPI_PUBLISH set to "true", the release is then built and
 # published to PyPI by trusted publishing (no token is stored here). The `pypi`
 # environment can ask for a reviewer's approval first.
 #
-# Why it is done in one run: main takes changes by pull request only, and what a workflow
-# does with its own token starts no other workflow. So CI is started here by hand
-# (workflow_dispatch is the exception to that rule), and the tag is made here too, since
-# the merge would not start this workflow again.
+# Why RELEASE_PLEASE_TOKEN: GitHub parks the CI of a pull request that a workflow opened
+# with its own token until a person approves the run, and the pull request cannot be
+# merged meanwhile. What a workflow does with its own token also starts no other workflow,
+# so its merge would not bring this one back to tag the version. A pull request opened and
+# merged with a person's token is treated as that person's. CONTRIBUTING.md says how the
+# token is made.
 #
 # Run by hand (Actions > Release > Run workflow) with a release tag such as v0.3.1, it
 # publishes that release and does nothing else: for a release whose publish job failed.
@@ -42,59 +45,53 @@ jobs:
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      actions: write          # to start CI on the release pull request
     outputs:
-      created: ${{ steps.merged.outputs.release_created == 'true' || steps.release.outputs.release_created == 'true' }}
-      tag: ${{ steps.merged.outputs.tag_name || steps.release.outputs.tag_name }}
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
     env:
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - name: The release token is there
+        env:
+          THERE: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+        run: |
+          if [ "$THERE" != "true" ]; then
+            echo "::error::the repository secret RELEASE_PLEASE_TOKEN is not set: see CONTRIBUTING.md"
+            exit 1
+          fi
+
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
       # `|| '{}'` below: GitHub works out a step's env even when its `if` skips the step, and
       # with no release pull request there is no JSON to read.
-      - name: Run CI on the release pull request
+      - name: Wait for CI on the release pull request, then merge it
         if: steps.release.outputs.prs_created == 'true'
-        id: ci
         env:
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
           NUMBER: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
         run: |
           set -eu
           head=$(gh pr view "$NUMBER" --json headRefOid --jq .headRefOid)
-          gh workflow run ci.yml --ref "$BRANCH"
-          run=""
+          # CI starts by itself; GitHub can need a moment to show its checks.
+          started=""
           for _ in $(seq 30); do
             sleep 4
-            run=$(gh run list --workflow ci.yml --event workflow_dispatch --commit "$head" \
-                    --json databaseId --jq '.[0].databaseId // empty')
-            [ -n "$run" ] && break
+            started=$(gh pr checks "$NUMBER" --json name --jq 'length' 2>/dev/null || echo 0)
+            [ "$started" -ge 4 ] && break
           done
-          if [ -z "$run" ]; then
-            echo "::error::CI did not start on $BRANCH"
+          if [ "$started" -lt 4 ]; then
+            echo "::error::CI did not start on the release pull request #$NUMBER"
             exit 1
           fi
-          gh run watch "$run" --exit-status --interval 10
-          echo "head=$head" >> "$GITHUB_OUTPUT"
-
-      - name: Merge the release pull request
-        if: steps.release.outputs.prs_created == 'true'
-        env:
-          NUMBER: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
-          HEAD: ${{ steps.ci.outputs.head }}
-        run: |
-          set -eu
+          gh pr checks "$NUMBER" --watch --fail-fast --interval 10
           # Only the commit CI ran on; GitHub can need a moment to see the checks.
           for attempt in 1 2 3 4 5 6; do
-            if gh pr merge "$NUMBER" --merge --match-head-commit "$HEAD"; then
+            if gh pr merge "$NUMBER" --merge --match-head-commit "$head"; then
               exit 0
             fi
             echo "attempt $attempt: not mergeable yet"
@@ -102,15 +99,6 @@ jobs:
           done
           echo "::error::the release pull request #$NUMBER could not be merged"
           exit 1
-
-      # The pull request is merged now, so this time release-please tags the version and
-      # creates the GitHub release.
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
-        if: steps.release.outputs.prs_created == 'true'
-        id: merged
-        with:
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
 
   publish:
     needs: release-please
