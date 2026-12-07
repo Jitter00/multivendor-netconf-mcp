@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.2...v0.4.3) (2026-12-07)
+
+
+### Bug fixes
+
+* every tool says what it may do ([d84ff6c](https://github.com/Jitter00/multivendor-netconf-mcp/commit/d84ff6c9275a3fad6671d7be6d79ee53556b2dc8))
+
 ## [0.4.2](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.1...v0.4.2) (2026-12-07)
 
 
