@@ -132,6 +132,11 @@ offers no tool that changes a router and runs only commands that start with `sho
 where an agent should look and not touch. It is a convenience, not a guarantee: the
 routers' own login class is what limits a login.
 
+Every tool tells the MCP client what it may do (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`, `openWorldHint`), so a client can ask its user before a call that changes
+something. `execute_command` counts as destructive, since an exec command can be `clear` or
+`reload`; with `--read-only` every tool that is left is marked read only.
+
 ### The device list is read again
 
 When `devices.json` changes, the server reads it again at the next call: a router can be

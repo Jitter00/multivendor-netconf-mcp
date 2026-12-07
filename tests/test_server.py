@@ -84,3 +84,41 @@ def test_http_answers_only_with_the_token(server, monkeypatch):
         answer = http.post("/mcp", json=INITIALIZE,
                            headers={**ACCEPT, "authorization": "Bearer " + TOKEN})
         assert answer.status_code == 200 and "serverInfo" in answer.text
+
+
+def listed(server):
+    """The tools as an MCP client is given them."""
+    import anyio
+    return {tool.name: tool.annotations for tool in anyio.run(server.mcp.list_tools)}
+
+
+def test_every_tool_says_what_it_may_do(server):
+    """All four hints, explicitly, on every tool: a client warns its user by them."""
+    tools = listed(server)
+    assert set(tools) == set(server.HINTS)
+    for name, hints in tools.items():
+        given = (hints.readOnlyHint, hints.destructiveHint, hints.idempotentHint,
+                 hints.openWorldHint)
+        assert all(isinstance(hint, bool) for hint in given), name
+    reading = {name for name, hints in tools.items() if hints.readOnlyHint}
+    assert reading == {"get_router_list", "get_config", "get_facts", "get_state"}
+    assert tools["load_and_commit_config"].destructiveHint
+    assert tools["execute_command"].destructiveHint     # an exec command can be a reload
+
+
+def test_read_only_leaves_only_tools_that_read(server, devices, monkeypatch):
+    monkeypatch.setattr(server.mcp, "run", lambda *args, **named: None)
+    monkeypatch.setattr(server, "READ_ONLY", False)
+    monkeypatch.setattr("sys.argv", ["multivendor-netconf-mcp", "-f", core.DEVICES_FILE,
+                                     "--read-only"])
+    try:
+        server.main()
+        tools = listed(server)
+        assert not set(server.CHANGING) & set(tools)
+        assert all(hints.readOnlyHint and not hints.destructiveHint
+                   for hints in tools.values())
+    finally:                                # the other tests share the module's server
+        for name, function in server.REGISTERED.items():
+            if name in listed(server):
+                server.mcp.remove_tool(name)
+            server.mcp.add_tool(function, annotations=server.annotations(name))
