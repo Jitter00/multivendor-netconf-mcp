@@ -143,6 +143,27 @@ When `devices.json` changes, the server reads it again at the next call: a route
 added, changed or taken out without a restart. If the file is then not valid, the server
 says so on its standard error and keeps the list it had.
 
+### The device list from NetBox
+
+The server reads no source of truth itself. [`examples/netbox_to_devices.py`](examples/netbox_to_devices.py)
+writes `devices.json` from NetBox, and since the server reads the file again when it
+changes, running it on a timer or from a NetBox webhook keeps the two in step:
+
+    NETBOX_URL=https://netbox.example.com NETBOX_TOKEN=... \
+        python examples/netbox_to_devices.py --login login.json -o devices.json --filter tag=mcp
+
+- Each device's name, its primary IPv4 address (else IPv6, else out-of-band) and its
+  platform, mapped from NetBox's platform slug (`arista-eos` to `eos`, `cisco-ios-xe` to
+  `iosxe`, and so on; `--platform slug=platform` adds to the map).
+- The login comes from `login.json`, not from NetBox: for example
+  `{"username": "netconf", "password_env": "ROUTER_PASSWORD"}`, with per-device overrides.
+  With `password_env` or `key_file` the generated file holds no password.
+- A device without an address, or with a platform not in the map, is left out and named on
+  standard error. The file is written only when it changes, in one step.
+
+It needs Python and nothing else, and the same pattern works for Nautobot or any other
+source with an API.
+
 ### Over HTTP
 
     export NETCONF_MCP_TOKEN=$(openssl rand -hex 32)
