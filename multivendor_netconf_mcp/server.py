@@ -64,6 +64,7 @@ from concurrent.futures import ThreadPoolExecutor
 import anyio
 from lxml import etree
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from ncclient.operations.errors import TimeoutExpiredError
 from netmiko.exceptions import ReadTimeout
 
@@ -76,6 +77,35 @@ CHANGING = ("load_and_commit_config", "confirm_commit")
 BATCH = 10              # how many routers a batch talks to at a time
 TOKEN_ENV, TOKEN_MIN = "NETCONF_MCP_TOKEN", 32
 
+
+# What each tool may do, for an MCP client to warn its user before a call: (read only,
+# destructive, idempotent, open world). Only the routers in the device list are reached, so
+# no tool is open world. An exec command can be anything the login may run (clear, reload),
+# so the command tools are not read only, except with --read-only, which removes the tools
+# that change a router and runs show commands only. A confirm saves the configuration over
+# the one the router starts with.
+HINTS = {
+    "get_router_list": (True, False, True, False),
+    "get_config": (True, False, True, False),
+    "get_facts": (True, False, True, False),
+    "get_state": (True, False, True, False),
+    "execute_command": (False, True, False, False),
+    "execute_command_batch": (False, True, False, False),
+    "load_and_commit_config": (False, True, False, False),
+    "confirm_commit": (False, True, True, False),
+}
+
+
+def annotations(name, read_only=False):
+    """The tool's hints; with read_only, as the command tools are under --read-only."""
+    reads, destroys, idempotent, open_world = HINTS[name]
+    if read_only:
+        reads, destroys = True, False
+    return ToolAnnotations(readOnlyHint=reads, destructiveHint=destroys,
+                           idempotentHint=idempotent, openWorldHint=open_world)
+
+
+REGISTERED = {}         # tool name: the function the MCP server calls
 
 ROUTER_LOCKS = {}
 # A router that did not answer in time: over NETCONF, and on the SSH command line.
@@ -108,7 +138,8 @@ def tool(function):
         return await anyio.to_thread.run_sync(functools.partial(in_turn, *args, **named))
 
     parameters = inspect.signature(function).parameters
-    mcp.tool()(in_thread)
+    REGISTERED[function.__name__] = in_thread
+    mcp.tool(annotations=annotations(function.__name__))(in_thread)
     return in_turn
 
 
@@ -391,6 +422,11 @@ def main():
             READ_ONLY = True
             for tool in CHANGING:
                 mcp.remove_tool(tool)
+            # What is left only reads, and the command tools run show commands only.
+            for name, function in REGISTERED.items():
+                if name not in CHANGING:
+                    mcp.remove_tool(name)
+                    mcp.add_tool(function, annotations=annotations(name, read_only=True))
         if options.transport == "http":
             import uvicorn
             uvicorn.run(http_app(options.host, options.port), host=options.host,
