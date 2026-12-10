@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.3...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* rollback_commit takes a pending confirmed commit back before its timer ([5bdfdab](https://github.com/Jitter00/multivendor-netconf-mcp/commit/5bdfdab43fcdeb7c85907526191a1e29a49fdcd1))
+* rollback_commit takes a pending confirmed commit back before its timer ([b48473b](https://github.com/Jitter00/multivendor-netconf-mcp/commit/b48473b8d428c244ea33ba3daa74275444021237))
+
 ## [0.4.3](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.2...v0.4.3) (2026-12-07)
 
 
