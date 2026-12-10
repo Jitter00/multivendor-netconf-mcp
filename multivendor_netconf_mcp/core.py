@@ -47,6 +47,8 @@ EOS_RPC = "http://arista.com/yang/rpc/netconf"
 #   confirm_needs_check   IOS XR answers "ok" to a confirm when nothing is pending, for
 #           example after the timer has already undone the change. It refuses to validate
 #           while a confirmed commit is pending, which tells the two apart.
+#   rollback_to_commit   IOS XR answers "ok" to a cancel-commit and leaves the commit
+#           pending, so a commit is taken back with the router's own rollback call.
 PLATFORMS = {
     # Arista EOS shows its configuration through the OpenConfig models. Its NETCONF has no
     # confirmed commit (it answers "ok" to one and commits for good), so the timer is a job
@@ -85,6 +87,7 @@ PLATFORMS = {
         "named": True,
         "save": None,
         "confirm_needs_check": True,
+        "rollback_to_commit": True,
     },
     "junos": {
         "ncclient": "default", "netmiko": "juniper_junos",

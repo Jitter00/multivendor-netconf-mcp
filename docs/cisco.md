@@ -61,7 +61,11 @@ configuration through several models, and the dry run compares one of them.
   60 to 69 seconds.
 - **The router answers "ok" to a confirm when nothing is pending.** The server asks first
   whether a confirmed commit is pending and reports an error if not.
-- **`cancel-commit` with a persist id does not cancel.** The server never sends it.
+- **`cancel-commit` with a persist id does not cancel.** The router answers `ok`, stops
+  refusing to validate, and still holds the change until the timer. `rollback_commit`
+  uses the router's own `roll-back-configuration-to` call with the id of the pending
+  commit instead: the change was gone in about two seconds, and nothing more happened
+  when the timer of the commit ran out.
 - **New SSH connections are rate-limited** to about one a second by default
   (`ssh server rate-limit`); the server retries.
 - **`| file` writes a command's output to a file**, and `show tech-support` writes an

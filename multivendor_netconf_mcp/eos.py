@@ -152,3 +152,34 @@ def confirm(router_name, comment):
             _leave(session)
     rollback.forget(router_name, record["token"])
     return f"Commit confirmed on {router_name}."
+
+
+def take_back(router_name, comment):
+    """Undo the unconfirmed commit now, without waiting for its timer: load the copy of
+    the configuration that the switch's job would have put back. The copy does not hold
+    the job, so the job goes with it."""
+    _, platform = core.device(router_name)
+    record = rollback.record(router_name)
+    if not record or time.time() >= record["deadline"]:
+        return (f"Error on {router_name}: no confirmed commit is pending. If its timer ran "
+                f"out, the router has restored the previous configuration.")
+    with core.netconf(router_name) as session:
+        try:
+            session.lock("candidate")
+            session.discard_changes()
+            core.edit(session, None, platform["restore_commands"])
+            session.commit()
+            now = core.read(session, "running", platform)
+            left = rollback.still_there(record, now, platform) if record.get("lines") else []
+            if left:
+                return (f"Error on {router_name}: the switch answered ok and still holds "
+                        f"part of the change. Its own job and the server's watchdog put "
+                        f"the copy back when the timer runs out.\nStill there:\n"
+                        + "\n".join(left))
+            core.save(session, platform)
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+        finally:
+            _leave(session)
+    rollback.forget(router_name, record["token"])
+    return f"Rolled back on {router_name}: the configuration before the commit is restored."

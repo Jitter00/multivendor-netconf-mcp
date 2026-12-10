@@ -1,9 +1,11 @@
 """IOS XE: the change list, the list keys from the model, and the server's own rollback."""
+import contextlib
 import re
 
 import pytest
+from lxml import etree
 
-from multivendor_netconf_mcp import core, diff, models, rollback
+from multivendor_netconf_mcp import cisco, core, diff, models, rollback
 
 NATIVE = '<native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native">%s</native>'
 BGP = NATIVE % ('<router><bgp xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-bgp"><id>65001</id>'
@@ -246,3 +248,78 @@ def test_a_timed_commit_is_recorded_and_refuses_a_second(server, tmp_path, monke
     rollback.forget("xe1", token)
     assert rollback.record("xe1") is None
     assert "no confirmed commit is pending" in server.confirm_commit("xe1")
+
+
+# Taking a confirmed commit back before its timer.
+
+BANNER = ('<native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"><banner><motd>hi'
+          "</motd></banner></native>")
+
+
+class Router:
+    """A router that is told to cancel a confirmed commit, and holds `running` after."""
+    def __init__(self, running):
+        self.running, self.sent = running, []
+
+    def get_config(self, source, filter=None):
+        return type("Reply", (), {"data_xml": self.running})
+
+    def locked(self, target):
+        return contextlib.nullcontext()
+
+    def cancel_commit(self, persist_id):
+        self.sent.append(("cancel_commit", persist_id))
+
+    def __getattr__(self, name):
+        return lambda *args, **named: self.sent.append(name)
+
+
+def armed(server, monkeypatch, tmp_path, platform, router):
+    monkeypatch.setenv("NETCONF_MCP_STATE", str(tmp_path))
+    monkeypatch.setattr(rollback.subprocess, "Popen", lambda *a, **k: None)
+    monkeypatch.setitem(core.DEVICES, "r1", {"platform": platform})
+    monkeypatch.setattr(core, "netconf", lambda name, timeout=60: contextlib.nullcontext(router))
+
+
+def test_a_confirmed_commit_is_cancelled_and_what_is_left_of_it_put_back(server, tmp_path,
+                                                                         monkeypatch):
+    left = RUNNING.replace("<interface>", "<banner><motd>hi</motd></banner><interface>")
+    for now, restores in ((RUNNING, False), (left, True)):
+        router = Router(now)
+        armed(server, monkeypatch, tmp_path, "iosxe", router)
+        assert "no confirmed commit is pending" in server.rollback_commit("r1")
+        rollback.arm("r1", core.config_element(BANNER, core.PLATFORMS["iosxe"]), RUNNING, 60)
+        assert server.rollback_commit("r1").startswith("Rolled back on r1")
+        assert router.sent[0] == ("cancel_commit", core.PERSIST)
+        # 17.13 leaves some changes in place: those are put back, committed and saved.
+        assert ("edit_config" in router.sent, "commit" in router.sent) == (restores, restores)
+        assert rollback.record("r1") is None
+
+
+def test_on_ios_xr_the_router_rolls_back_to_the_pending_commit_by_its_id(server, tmp_path,
+                                                                         monkeypatch):
+    """IOS XR answers ok to a cancel-commit and leaves the commit pending."""
+    listing = ("SNo. Label/ID    User  Line  Client  Time Stamp\n~~~~ ~~~~\n"
+               "1    1000000120  lab   netconf  YANG Frame  Thu Dec 10 09:15:59 2026\n")
+    calls = []
+
+    class Xr(Router):
+        def dispatch(self, call):
+            calls.append(etree.tostring(call).decode())
+
+    router = Xr(RUNNING)
+    armed(server, monkeypatch, tmp_path, "iosxr", router)
+    monkeypatch.setattr(cisco, "command", lambda name, text: listing)
+    monkeypatch.setattr(cisco, "_pending", lambda session: False)
+    assert "no confirmed commit is pending" in server.rollback_commit("r1")
+    assert not calls and not router.sent
+    answers = iter([True, False, True, True])           # pending, then gone; then it stays
+    monkeypatch.setattr(cisco, "_pending", lambda session: next(answers))
+    assert server.rollback_commit("r1", "not what was meant").startswith("Rolled back on r1")
+    assert "roll-back-configuration-to" in calls[0] and "cancel" not in str(router.sent)
+    assert ">1000000120</" in calls[0] and ">not what was meant</" in calls[0]
+    assert "still pending" in server.rollback_commit("r1")
+    monkeypatch.setattr(cisco, "_pending", lambda session: True)
+    monkeypatch.setattr(cisco, "command", lambda name, text: "Error on r1: no answer")
+    assert "could not be read" in server.rollback_commit("r1")
+    assert len(calls) == 2

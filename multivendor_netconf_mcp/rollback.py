@@ -99,6 +99,20 @@ def still_there(known, now_xml, platform):
     return lines if own is None else [line for line in lines if line in own]
 
 
+def load_back(session, config, platform):
+    """Commit what puts a configuration back: `config`, or on a platform that keeps a
+    copy of the whole configuration, that copy. Then save."""
+    with session.locked("candidate"):
+        session.discard_changes()
+        if platform.get("restore_commands"):    # the whole configuration, as it was saved
+            core.edit(session, None, platform["restore_commands"])
+        else:
+            session.edit_config(target="candidate", config=config,
+                                error_option="rollback-on-error")
+        session.commit()
+    core.save(session, platform)
+
+
 def arm(router, config, before_xml, seconds, lines=None):
     """Record a timed commit that is about to be made and start its watchdog. `lines` is
     the change as diff.changes() lists it without list keys from the models, for a
@@ -147,15 +161,7 @@ def watch(router, token):
                     return say("the router restored the configuration by itself"
                                if attempt == 0 else "restored")
                 say("the change is still in place after its timer: restoring")
-                with session.locked("candidate"):
-                    session.discard_changes()
-                    if platform.get("restore_commands"):    # the whole configuration, as it
-                        core.edit(session, None, platform["restore_commands"])  # was saved
-                    else:
-                        session.edit_config(target="candidate", config=config,
-                                            error_option="rollback-on-error")
-                    session.commit()
-                core.save(session, platform)
+                load_back(session, config, platform)
         except Exception as error:  # noqa: BLE001  keep trying: nobody else will undo it
             say(f"attempt {attempt + 1} failed: {core.complaint(error)}")
         time.sleep(10)

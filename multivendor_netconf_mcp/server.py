@@ -73,7 +73,7 @@ from . import cisco, core, eos, filters, junos, models, rollback
 mcp = FastMCP("netconf")
 DRIVERS = {"eos": eos, "junos": junos, "iosxe": cisco, "iosxr": cisco}
 READ_ONLY = False       # --read-only: no tool that changes a router, and show commands only
-CHANGING = ("load_and_commit_config", "confirm_commit")
+CHANGING = ("load_and_commit_config", "confirm_commit", "rollback_commit")
 BATCH = 10              # how many routers a batch talks to at a time
 TOKEN_ENV, TOKEN_MIN = "NETCONF_MCP_TOKEN", 32
 
@@ -93,6 +93,7 @@ HINTS = {
     "execute_command_batch": (False, True, False, False),
     "load_and_commit_config": (False, True, False, False),
     "confirm_commit": (False, True, True, False),
+    "rollback_commit": (False, True, True, False),
 }
 
 
@@ -349,6 +350,19 @@ def confirm_commit(router_name: str, comment: str = "") -> str:
     """Make a pending confirmed commit permanent, stopping its rollback timer, and save it.
     comment goes into the router's commit log, where the platform has one (Junos)."""
     return driver(router_name).confirm(router_name, comment)
+
+
+@tool
+def rollback_commit(router_name: str, comment: str = "") -> str:
+    """Take a pending confirmed commit back now, without waiting for its rollback timer:
+    the configuration the router held before that commit is put back. It is an error when
+    no confirmed commit is pending, for example after its timer ran out or after it was
+    confirmed; it never undoes a change that is permanent.
+    On IOS XE the router is told to cancel the commit; on IOS XR to roll back to it, by
+    its commit id; on Junos its rollback 1 is committed; on EOS the copy that the timer's
+    job would have put back is loaded.
+    comment goes into the router's commit log, where the platform has one (Junos, IOS XR)."""
+    return driver(router_name).take_back(router_name, comment)
 
 
 class Bearer:

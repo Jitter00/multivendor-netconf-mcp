@@ -1,4 +1,5 @@
 """Junos: the change list and what the server asks of the router."""
+import contextlib
 import re
 
 import pytest
@@ -148,3 +149,74 @@ def test_junos_modules_are_the_configuration_ones(server):
     wanted = core.PLATFORMS["junos"]["models"]
     assert wanted.search("junos-es-conf-interfaces") and wanted.search("junos-conf-root")
     assert not wanted.search("junos-es-rpc-bgp") and not re.search(wanted, "ietf-inet-types")
+
+
+class Router(Session):
+    """A router with a configuration, the one before its last commit, and a candidate."""
+    def __init__(self, answers, running, previous):
+        super().__init__(answers)
+        self.running = self.candidate = running
+        self.previous = previous
+
+    def get_config(self, source, filter=None):
+        return type("Reply", (), {"data_xml": getattr(self, source)})
+
+    def locked(self, target):
+        return contextlib.nullcontext()
+
+    def discard_changes(self):
+        self.candidate = self.running
+
+    def dispatch(self, element):
+        name = etree.QName(element).localname
+        if name == "load-configuration" and element.get("rollback") == "1":
+            self.candidate = self.previous
+        if name == "commit-configuration":
+            self.running = self.candidate
+        return super().dispatch(element)
+
+
+PENDING = {"get-commit-information":
+           HISTORY % "<commit-confirmed>rollback pending</commit-confirmed>"}
+
+
+@pytest.fixture
+def vsrx(server, monkeypatch):
+    def use(router):
+        monkeypatch.setitem(core.DEVICES, "vsrx2", {"platform": "junos"})
+        monkeypatch.setattr(models, "lists", lambda session, platform: None)
+        monkeypatch.setattr(core, "netconf",
+                            lambda name, timeout=60: contextlib.nullcontext(router))
+        return router
+    return use
+
+
+def test_a_pending_confirmed_commit_is_taken_back_with_rollback_1(server, vsrx):
+    changed = reply(RUNNING.replace("to-vsrx1", "x"))
+    router = vsrx(Router(PENDING, changed, reply(RUNNING)))
+    out = server.rollback_commit("vsrx2", comment="checks failed")
+    assert out.startswith("Rolled back on vsrx2")
+    assert out.endswith("- interfaces interface[ge-0/0/0] description = x\n"
+                        "+ interfaces interface[ge-0/0/0] description = to-vsrx1")
+    assert router.running == reply(RUNNING)
+    assert router.sent[-2:] == ['<load-configuration rollback="1"/>',
+                                "<commit-configuration><log>checks failed</log>"
+                                "</commit-configuration>"]
+
+
+def test_nothing_is_taken_back_unless_a_confirmed_commit_is_pending(server, vsrx):
+    changed = reply(RUNNING.replace("to-vsrx1", "x"))
+    # Confirmed, or rolled back by its timer: rollback 1 is then some other change.
+    router = vsrx(Router({"get-commit-information": HISTORY % "<log>a comment</log>"},
+                         changed, reply(RUNNING)))
+    assert "no confirmed commit is pending" in server.rollback_commit("vsrx2")
+    # Somebody else's uncommitted changes would be thrown away by loading a rollback.
+    router = vsrx(Router(PENDING, changed, reply(RUNNING)))
+    router.candidate = reply(RUNNING.replace("to-vsrx1", "theirs"))
+    assert "uncommitted changes" in server.rollback_commit("vsrx2")
+    # Nothing to put back.
+    router = vsrx(Router(PENDING, changed, changed))
+    assert "nothing to put back" in server.rollback_commit("vsrx2")
+    assert router.running == changed
+    assert not any("commit-configuration" in sent or "load-configuration" in sent
+                   for sent in router.sent[:-1])

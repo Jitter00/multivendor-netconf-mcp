@@ -89,6 +89,73 @@ def confirm(router_name, comment):
     return f"Commit confirmed on {router_name}."
 
 
+def take_back(router_name, comment):
+    """Undo the pending confirmed commit now, without waiting for its timer: IOS XE is
+    told to cancel it, IOS XR to roll back to it (see _back_to_commit). Where the
+    router's own rollback does not undo every change (IOS XE), what the change touched is
+    then put back as it was, as the watchdog would have done after the timer."""
+    _, platform = core.device(router_name)
+    if platform.get("rollback_to_commit"):
+        return _back_to_commit(router_name, comment)
+    own = platform.get("own_rollback")
+    record = rollback.record(router_name) if own else None
+    if own and (not record or time.time() >= record["deadline"]):
+        return (f"Error on {router_name}: no confirmed commit is pending. If its timer ran "
+                f"out, the previous configuration is restored.")
+    with core.netconf(router_name) as session:
+        try:
+            try:
+                session.cancel_commit(persist_id=core.PERSIST)
+            except RPCError:
+                if not own:
+                    raise
+                # The router no longer holds it as pending. What counts is whether the
+                # change is still there, which is looked at next.
+            if own:
+                now = session.get_config("running", core.model_filter(platform)).data_xml
+                config = rollback.restore_config(record["before"], now, record["touched"],
+                                                 platform)
+                if config is not None:
+                    rollback.load_back(session, config, platform)
+                rollback.forget(router_name, record["token"])
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+    return f"Rolled back on {router_name}: the configuration before the commit is restored."
+
+
+ROLLBACK_ACT = "http://cisco.com/ns/yang/Cisco-IOS-XR-cfgmgr-rollback-act"
+COMMIT_ID = re.compile(r"^\s*1\s+(\d+)\s", re.M)
+
+
+def _back_to_commit(router_name, comment):
+    """IOS XR (7.11) answers "ok" to a cancel-commit and leaves the commit pending until
+    its timer, so the router is told to roll back to the commit instead, by its id. That
+    ends the confirmed commit as well: nothing more happens when its timer runs out.
+    The id is read first and the router asked afterwards whether a confirmed commit is
+    pending: nothing else can be committed while one is, so the last commit is that one."""
+    listed = command(router_name, "show configuration commit list 1")
+    with core.netconf(router_name) as session:
+        try:
+            if not _pending(session):
+                return (f"Error on {router_name}: no confirmed commit is pending. If its "
+                        f"timer ran out, the router has restored the previous configuration.")
+            found = COMMIT_ID.search(listed)
+            if not found:
+                return (f"Error on {router_name}: the id of the pending commit could not be "
+                        f"read, so it is left to its timer.")
+            call = etree.Element(f"{{{ROLLBACK_ACT}}}roll-back-configuration-to")
+            etree.SubElement(call, f"{{{ROLLBACK_ACT}}}commit-id").text = found.group(1)
+            if comment:
+                etree.SubElement(call, f"{{{ROLLBACK_ACT}}}comment").text = comment
+            session.dispatch(call)
+            if _pending(session):
+                return (f"Error on {router_name}: the router answered ok and the commit is "
+                        f"still pending. It is left to its timer.")
+        except RPCError as error:
+            return f"Error on {router_name}: {core.complaint(error)}"
+    return f"Rolled back on {router_name}: the configuration before the commit is restored."
+
+
 # How the command line says it did not take a command: a line that starts with one of
 # these, under a caret that points at the word it stopped at.
 REFUSED = re.compile(r"^\s*% ?(Invalid input|Incomplete command|Ambiguous command|"
