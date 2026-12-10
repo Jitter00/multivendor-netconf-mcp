@@ -48,7 +48,8 @@ lines the server writes:
 The first keeps the configuration as it is before the change. The second has the switch
 replace its configuration with that copy when the timer runs out. The copy does not hold
 the job, so putting it back removes the job as well. `confirm_commit` removes the job and
-saves.
+saves. `rollback_commit` loads the copy itself, before the timer: the job goes with it.
+(Not run on a switch yet.)
 
 - **The switch undoes the change by itself**, whatever has become of the server or of the
   way to it. A 20-second timer restored the configuration 21 seconds after the call, with

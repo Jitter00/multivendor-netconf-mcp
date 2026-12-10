@@ -61,6 +61,11 @@ def load(session, config_text, platform):
     else:
         load = etree.Element("load-configuration", action="set", format="text")
         etree.SubElement(load, "configuration-set").text = config_text
+    _loaded(session, load)
+
+
+def _loaded(session, load):
+    """Send a <load-configuration>; ValueError with what the router said against it."""
     reply = etree.fromstring(session.dispatch(load).xml.encode(), core.PARSER)
     errors = [" / ".join(_texts(error, "error-message") + _texts(error, "bad-element"))
               for error in reply.iter()
@@ -142,6 +147,42 @@ def confirm(router, comment):
         except RPCError as error:
             return f"Error on {router}: {core.complaint(error)}"
     return f"Commit confirmed on {router}."
+
+
+def take_back(router, comment):
+    """Undo the pending confirmed commit now, without waiting for its timer: rollback 1,
+    the configuration before that commit, is loaded and committed. Only while a confirmed
+    commit is pending: otherwise rollback 1 is some other change, which was confirmed."""
+    entry, platform = core.device(router)
+    with core.netconf(router) as session:
+        try:
+            with session.locked("candidate"):
+                if not pending(session, entry):
+                    return (f"Error on {router}: no confirmed commit is pending. If its "
+                            f"timer ran out, the router has restored the previous "
+                            f"configuration.")
+                lists = models.lists(session, entry["platform"])
+                running = core.read(session, "running", platform)
+                if diff.changes(running, core.read(session, "candidate", platform), platform,
+                                lists):
+                    return (f"Error on {router}: the candidate configuration holds "
+                            f"uncommitted changes that are not this server's. Nothing was "
+                            f"rolled back.")
+                try:
+                    _loaded(session, etree.Element("load-configuration", rollback="1"))
+                    listed = "\n".join(diff.changes(
+                        running, core.read(session, "candidate", platform), platform, lists))
+                    if not listed:
+                        return (f"Error on {router}: rollback 1 is the running "
+                                f"configuration, so there is nothing to put back. Nothing "
+                                f"was committed, and the pending commit keeps its timer.")
+                    commit(session, comment=comment)
+                finally:
+                    session.discard_changes()
+        except (RPCError, ValueError) as error:
+            return f"Error on {router}: {core.complaint(error)}"
+    return (f"Rolled back on {router}: the configuration before the commit is active "
+            f"again.\nChanges:\n{listed}")
 
 
 def command(router, command, format="text", timeout=core.TIMEOUT):

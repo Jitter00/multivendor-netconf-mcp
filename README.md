@@ -195,6 +195,7 @@ asked.
 | `get_state` | operational state as XML over NETCONF, on IOS XE, IOS XR and EOS |
 | `load_and_commit_config` | a dry run, a commit, or a commit the router undoes unless confirmed |
 | `confirm_commit` | makes a pending confirmed commit permanent |
+| `rollback_commit` | takes a pending confirmed commit back now, without waiting for its timer |
 
 On Junos a change is `<configuration>` XML as `get_config` returns it, the configuration
 in braces (which is merged: it adds and changes, it does not remove), or lines of set

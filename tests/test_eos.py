@@ -207,3 +207,32 @@ def test_restore_names_each_part_under_its_own_top():
     config = rollback.restore_config(reply(), now, touched, EOS)
     assert [etree.QName(top).localname for top in config] == ["interfaces", "network-instances"]
     assert rollback.restore_config(reply(), reply(), touched, EOS) is None
+
+
+def restoring(switch):
+    """Have the switch put its copy back when it is given the lines that load it."""
+    plain = switch.dispatch
+
+    def dispatch(rpc):
+        plain(rpc)
+        if switch.sent[-1] == list(EOS["restore_commands"]):
+            switch.candidate = reply()
+    switch.dispatch = dispatch
+
+
+def test_a_timed_commit_is_taken_back_by_loading_the_copy(server, switch):
+    assert "no confirmed commit is pending" in server.rollback_commit("eos1")
+    server.load_and_commit_config("eos1", DESC, confirm_timeout_secs=60)
+    restoring(switch)
+    assert server.rollback_commit("eos1").startswith("Rolled back on eos1")
+    assert list(EOS["restore_commands"]) in switch.sent and switch.running == reply()
+    assert rollback.record("eos1") is None      # the watchdog has nothing left to do
+    assert "no confirmed commit is pending" in server.rollback_commit("eos1")
+
+
+def test_a_switch_that_keeps_the_change_is_left_to_its_job_and_the_watchdog(server, switch):
+    server.load_and_commit_config("eos1", DESC, confirm_timeout_secs=60)
+    out = server.rollback_commit("eos1")
+    assert out.startswith("Error on eos1: the switch answered ok and still holds")
+    assert "+ interfaces interface[Ethernet1] config description = to eos2" in out
+    assert rollback.record("eos1") is not None
