@@ -323,3 +323,46 @@ def test_on_ios_xr_the_router_rolls_back_to_the_pending_commit_by_its_id(server,
     monkeypatch.setattr(cisco, "command", lambda name, text: "Error on r1: no answer")
     assert "could not be read" in server.rollback_commit("r1")
     assert len(calls) == 2
+
+
+class Shared:
+    """A router whose candidate holds `candidate`, and whose running configuration is
+    RUNNING. What else it is told is kept in `sent`."""
+    def __init__(self, candidate):
+        self.candidate, self.sent = candidate, []
+
+    def get_config(self, source, filter=None):
+        return type("Reply", (), {"data_xml": self.candidate if source == "candidate"
+                                  else RUNNING})
+
+    def locked(self, target):
+        return contextlib.nullcontext()
+
+    def __getattr__(self, name):
+        return lambda *args, **named: self.sent.append(name)
+
+
+def shared(monkeypatch, tmp_path, candidate):
+    router = Shared(candidate)
+    monkeypatch.setenv("NETCONF_MCP_STATE", str(tmp_path))
+    monkeypatch.setitem(core.DEVICES, "r1", {"platform": "iosxe"})
+    monkeypatch.setattr(core, "netconf", lambda name, timeout=60: contextlib.nullcontext(router))
+    monkeypatch.setattr(models, "lists", lambda session, name: None)
+    return router
+
+
+def test_somebody_elses_work_in_the_candidate_is_left_alone(server, tmp_path, monkeypatch):
+    router = shared(monkeypatch, tmp_path,
+                    RUNNING.replace("<hostname>xe1</hostname>", "<hostname>theirs</hostname>"))
+    for dry_run in (True, False):
+        reply = server.load_and_commit_config("r1", BGP, dry_run=dry_run)
+        assert "uncommitted changes that are not this server's" in reply
+    # Nothing was loaded, discarded or committed.
+    assert not {"edit_config", "discard_changes", "commit"} & set(router.sent)
+
+
+def test_an_empty_candidate_is_used_as_before(server, tmp_path, monkeypatch):
+    router = shared(monkeypatch, tmp_path, RUNNING)
+    reply = server.load_and_commit_config("r1", BGP, dry_run=True)
+    assert reply.startswith("Dry run: validated by r1")
+    assert "edit_config" in router.sent and "discard_changes" in router.sent

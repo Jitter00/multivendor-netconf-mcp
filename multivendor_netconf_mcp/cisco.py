@@ -24,7 +24,14 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
     with core.netconf(router_name) as session:
         try:
             with session.locked("candidate"):
-                session.discard_changes()
+                # The candidate is shared with every NETCONF client of the router: work
+                # somebody left in it is theirs, and is neither discarded nor committed.
+                lists = models.lists(session, core.DEVICES[router_name]["platform"])
+                if diff.changes(core.read(session, "running", platform),
+                                core.read(session, "candidate", platform), platform, lists):
+                    return (f"Error on {router_name}: the candidate configuration holds "
+                            f"uncommitted changes that are not this server's. Nothing was "
+                            f"loaded.")
                 try:
                     session.edit_config(target="candidate", config=config,
                                         error_option="rollback-on-error")
@@ -34,7 +41,7 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
                     before = core.read(session, "running", platform)
                     listed = "\n".join(diff.changes(
                         before, core.read(session, "candidate", platform), platform,
-                        models.lists(session, core.DEVICES[router_name]["platform"])))
+                        lists))
                     if dry_run:
                         note = ("" if listed else
                                 " The configuration already holds this: nothing would change.")

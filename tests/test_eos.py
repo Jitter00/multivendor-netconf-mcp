@@ -236,3 +236,18 @@ def test_a_switch_that_keeps_the_change_is_left_to_its_job_and_the_watchdog(serv
     assert out.startswith("Error on eos1: the switch answered ok and still holds")
     assert "+ interfaces interface[Ethernet1] config description = to eos2" in out
     assert rollback.record("eos1") is not None
+
+
+def test_a_confirm_is_refused_when_somebody_else_configured_during_the_timer(server, switch):
+    server.load_and_commit_config("eos1", DESC, confirm_timeout_secs=60)
+    assert "after" in rollback.record("eos1")
+    # Somebody sets an MTU on another port on the command line, during the timer.
+    switch.running = switch.running.replace("</interfaces>", (
+        "<interface><name>Ethernet9</name><config><name>Ethernet9</name><mtu>1400</mtu>"
+        "</config></interface></interfaces>"))
+    out = server.confirm_commit("eos1")
+    assert out.startswith("Error on eos1: not confirmed.")
+    assert "Ethernet9" in out and "mtu = 1400" in out
+    # The job is still on the switch: nothing was taken out or saved.
+    assert ["no schedule netconf-mcp-rollback"] not in switch.sent
+    assert rollback.record("eos1") is not None
