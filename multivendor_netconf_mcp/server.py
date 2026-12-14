@@ -22,7 +22,8 @@ outlives the session that made it. Show commands go over the SSH command line.
 On Junos a change may also be written as `set` and `delete` lines, the timer counts in
 minutes, and a commit can carry a comment for the router's commit log. Junos makes a
 pending confirmed commit permanent on any later commit, so the server refuses to commit
-while one is pending, and leaves alone a candidate that holds somebody's uncommitted work.
+while one is pending. On Junos, IOS XE and IOS XR it leaves alone a candidate that holds
+somebody's uncommitted work: nothing is loaded, discarded or committed then.
 
 IOS XE does not undo every unconfirmed change when the timer runs out (17.13 leaves a change
 under `router bgp` in place). For that platform the server keeps the configuration it read

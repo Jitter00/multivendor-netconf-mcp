@@ -132,6 +132,23 @@ def arm(router, config, before_xml, seconds, lines=None):
     return token
 
 
+def settle(router, token, after_xml):
+    """Keep in the record what the configuration was right after the commit, so that the
+    confirm can tell whether anything else was configured during the timer."""
+    known = record(router)
+    if known and known.get("token") == token:
+        known["after"] = after_xml
+        (records() / f"{router}.json").write_text(json.dumps(known))
+
+
+def meanwhile(known, now_xml, platform):
+    """What was configured on the router after the commit that `known` records, as change
+    lines: nothing for a record from before `after` was kept."""
+    if "after" not in known:
+        return []
+    return diff.changes(known["after"], now_xml, platform)
+
+
 def watch(router, token):
     """The watchdog: wait for the timer, then restore what an unconfirmed change touched."""
     def say(text):

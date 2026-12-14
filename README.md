@@ -47,8 +47,9 @@ Where this server differs by design (on Junos; the Cisco platforms are in
 - **List keys come from the router's own YANG modules**, read over NETCONF, so an entry is
   named by all of its keys: `security policies policy[trust,untrust]`.
 - **A statement that is switched off shows** (`deactivate`): a line ending in `inactive`.
-- **Somebody else's work is left alone.** The candidate on Junos is shared. If it already
-  holds uncommitted changes, the server loads nothing and says so.
+- **Somebody else's work is left alone.** The candidate on Junos, IOS XE and IOS XR is
+  shared with every NETCONF client. If it already holds uncommitted changes, the server
+  loads, discards and commits nothing, and says so.
 - **A commit while a confirmed commit is pending is refused.** On Junos any later commit
   makes the pending one permanent.
 - **One login.** Show commands go over the NETCONF session too.

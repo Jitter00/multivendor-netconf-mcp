@@ -87,10 +87,13 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
                 # Last, so that the timer starts as near to the commit as can be.
                 core.edit(session, None, job(router_name, confirm_timeout_secs))
             session.commit()
-            token, was_timed = None, token is not None
+            armed, token, was_timed = token, None, token is not None
             # The switch adds settings of its own to what it applies, so the running
             # configuration holds more than the change did; what counts is what it lacks.
-            done = diff.changes(before, core.read(session, "running", platform), platform, lists)
+            after = core.read(session, "running", platform)
+            if armed:
+                rollback.settle(router_name, armed, after)
+            done = diff.changes(before, after, platform, lists)
             left = [line for line in held if line not in done]
             listed = "\n".join(line for line in held if line in done)
             if left:
@@ -136,6 +139,21 @@ def confirm(router_name, comment):
     with core.netconf(router_name) as session:
         try:
             session.lock("candidate")
+            # The timer puts back a copy of the whole configuration: what somebody else
+            # configured during it would be saved with the change by a confirm, and lost
+            # without one. Neither is this server's to decide.
+            now = core.read(session, "running", platform)
+            if record.get("lines") != [] and not rollback.still_there(record, now, platform):
+                return gone                     # the job has run: that is not a change
+            other = rollback.meanwhile(record, now, platform)
+            if other:
+                return (f"Error on {router_name}: not confirmed. The configuration was "
+                        f"changed after this commit, not by it:\n" + "\n".join(other)
+                        + "\nIf the timer runs out, the switch puts back the configuration "
+                          "from before the commit, and these go with it. A person has to "
+                          "decide: confirm on the switch (`no schedule "
+                        + core.EOS_JOB + "` and `write memory`) to keep both, or let the "
+                          "timer run.")
             session.discard_changes()
             core.edit(session, None, (f"no schedule {core.EOS_JOB}",))
             session.commit()
