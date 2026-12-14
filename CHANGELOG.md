@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+### Bug fixes
+
+* leave others' candidate work alone on IOS XE and IOS XR, and do not confirm over others' changes on EOS ([ab43eb5](https://github.com/Jitter00/multivendor-netconf-mcp/commit/ab43eb515611817898660fd744d3e39e4c0b0246))
+* leave others' candidate work alone on IOS XE and IOS XR, and do not confirm over others' changes on EOS ([6b8170a](https://github.com/Jitter00/multivendor-netconf-mcp/commit/6b8170aac8a3adb5ad7af7091954de542a839bd3))
+
 ## [0.5.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.4.3...v0.5.0) (2026-12-10)
 
 
