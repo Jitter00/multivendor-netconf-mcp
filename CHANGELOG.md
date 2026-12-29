@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.2](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.1...v0.5.2) (2026-12-29)
+
+
+### Bug fixes
+
+* take back only what the change wrote on IOS XE ([7a6a47a](https://github.com/Jitter00/multivendor-netconf-mcp/commit/7a6a47aa05f5f5ae00405fe28b73d2ab6554f5fe))
+* take back only what the change wrote on IOS XE ([5d819af](https://github.com/Jitter00/multivendor-netconf-mcp/commit/5d819af06cc6ee7cc557117b88a45d6d3646a61c))
+
 ## [0.5.1](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
