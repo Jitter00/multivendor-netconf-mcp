@@ -139,7 +139,7 @@ def test_a_timed_commit_leaves_a_job_on_the_switch_and_confirming_takes_it_out(s
     assert copy.startswith("copy running-config flash:") and " at 15:30:06 12/05/2026 " in job
     assert "copy_config" not in switch.sent                 # not saved until confirmed
     record = rollback.record("eos1")
-    assert record["touched"] == [[f"{{{IF}}}interfaces", f"{{{IF}}}interface"]]
+    assert f"{{{IF}}}interfaces" in [top.tag for top in etree.fromstring(record["change"])]
     assert "unconfirmed change" in server.load_and_commit_config("eos1", DESC, dry_run=True)
     assert server.confirm_commit("eos1") == "Commit confirmed on eos1."
     assert ["no schedule netconf-mcp-rollback"] in switch.sent and rollback.record("eos1") is None
@@ -198,15 +198,6 @@ def test_the_watchdog_looks_for_the_change_and_not_for_any_difference():
     assert rollback.still_there(known, both, EOS) == known["lines"]
     # A record from 0.4.0 holds no lines: every difference counts, as it did.
     assert rollback.still_there({"before": before}, derived, EOS)
-
-
-def test_restore_names_each_part_under_its_own_top():
-    touched = [[f"{{{IF}}}interfaces", f"{{{IF}}}interface"],
-               [f"{{{NI}}}network-instances", f"{{{NI}}}network-instance"]]
-    now = reply("<description>to eos2</description>", NEIGHBOUR % (3, 3))
-    config = rollback.restore_config(reply(), now, touched, EOS)
-    assert [etree.QName(top).localname for top in config] == ["interfaces", "network-instances"]
-    assert rollback.restore_config(reply(), reply(), touched, EOS) is None
 
 
 def restoring(switch):

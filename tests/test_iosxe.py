@@ -192,46 +192,142 @@ NS = "{http://cisco.com/ns/yang/Cisco-IOS-XE-native}"
 OP = "{urn:ietf:params:xml:ns:netconf:base:1.0}operation"
 
 
-def restore(server, now, touched):
-    return rollback.restore_config(RUNNING, now, [NS + t for t in touched],
-                                 core.PLATFORMS["iosxe"])
+IOSXE = core.PLATFORMS["iosxe"]
 
 
-def test_restore_is_nothing_when_the_router_rolled_back_itself(server):
-    assert restore(server, RUNNING, ["router", "interface", "username"]) is None
+def cli(*lines):
+    return rollback.cli_lines("\n".join(["hostname xe1", *lines, "end"]))
 
 
-def test_restore_replaces_the_touched_part_as_it_was(server):
+def undo(change, before, now, lists=None, cli_before=None, cli_now=None):
+    known = {"before": before, "cli": cli_before,
+             "change": etree.tostring(core.config_element(change, IOSXE)).decode()}
+    config = rollback.undo_config(known, now, IOSXE, lists, cli_now)
+    return None if config is None else [
+        (path, element.get(OP), element.text) for path, element in flat(config[0])]
+
+
+def flat(element, path=""):
+    """Every element that is a leaf or carries an operation, with its path."""
+    for child in element:
+        here = f"{path}/{core.name(child)}"
+        if child.get(OP) or not len(child):
+            yield here, child
+        if not child.get(OP):
+            yield from flat(child, here)
+
+
+def bgp(inside):
+    return NATIVE % (f'<router><bgp xmlns="{IOSBGP[1:-1]}"><id>65001</id>{inside}</bgp></router>')
+
+
+def test_undo_is_nothing_when_the_router_rolled_back_itself(server):
+    assert undo(BGP, RUNNING, RUNNING) is None
+    assert undo(DESC, RUNNING, RUNNING) is None
+
+
+def test_undo_takes_back_only_the_leaf_the_change_wrote(server):
+    """And never replaces a part with the copy, which can lack what the router has."""
     now = RUNNING.replace("<remote-as>65002</remote-as>",
-                          "<remote-as>65002</remote-as><description>x</description>")
-    config = restore(server, now, ["router"])
-    (native,) = config
-    (router,) = native
-    assert router.tag == NS + "router" and router.get(OP) == "replace"
-    assert b"<description>" not in server.etree.tostring(router)
-    assert b"65002" in server.etree.tostring(router)
+                          "<remote-as>65002</remote-as><shutdown/>")
+    where = "/router/bgp"
+    assert undo(BGP, RUNNING, now) == [
+        (f"{where}/id", None, "65001"), (f"{where}/neighbor/id", None, "10.0.2.2"),
+        (f"{where}/neighbor/shutdown", "remove", None)]
 
 
-def test_restore_leaves_alone_what_the_change_did_not_touch(server):
-    # Somebody else changed the hostname meanwhile; the unconfirmed change was to BGP.
+def test_undo_leaves_a_neighbour_the_copy_does_not_hold(server):
+    theirs = "<neighbor><id>10.9.9.9</id><remote-as>65009</remote-as></neighbor>"
+    now = RUNNING.replace("<remote-as>65002</remote-as></neighbor>",
+                          f"<remote-as>65002</remote-as><shutdown/></neighbor>{theirs}")
+    assert "10.9.9.9" not in str(undo(BGP, RUNNING, now))
+
+
+def test_undo_does_not_remove_a_bgp_process_the_copy_lacks(server):
+    """A reading without any BGP configuration, as one on 17.13 was."""
+    before = reply("<hostname>xe1</hostname>")
+    new = "<neighbor><id>192.0.2.99</id><remote-as>65099</remote-as></neighbor>"
+    old = "<neighbor><id>10.0.2.2</id><remote-as>65002</remote-as></neighbor>"
+    had = cli("router bgp 65001", " neighbor 10.0.2.2 remote-as 65002")
+    has = cli("router bgp 65001", " neighbor 10.0.2.2 remote-as 65002",
+              " neighbor 192.0.2.99 remote-as 65099")
+    for inside in (old + new, new):         # the reading now may lack the old one as well
+        body = bgp(inside)
+        now = reply(body[body.index(">") + 1:body.rindex("</native>")])
+        assert undo(bgp(new), before, now, None, had, has) == [
+            ("/router/bgp/id", None, "65001"), ("/router/bgp/neighbor", "remove", None)]
+
+
+def test_undo_keeps_what_ios_moved_into_an_address_family(server):
+    """17.13.1: the reading has no `network` before the change, the command line has."""
+    def family(*networks):
+        return ("<address-family><no-vrf><ipv4><af-name>unicast</af-name><ipv4-unicast><network>"
+                + "".join(f"<with-mask><number>{n}</number><mask>255.255.255.128</mask>"
+                          "</with-mask>" for n in networks)
+                + "</network></ipv4-unicast></ipv4></no-vrf></address-family>")
+    change = bgp(family("198.51.100.0"))
+    now = RUNNING.replace("</bgp>", family("10.255.0.22", "198.51.100.0") + "</bgp>")
+    keys = {f"/{IOS}native/{IOS}router/{IOSBGP}bgp": ["id"]}
+    af = f"/{IOS}native/{IOS}router/{IOSBGP}bgp/{IOSBGP}address-family/{IOSBGP}no-vrf/{IOSBGP}ipv4"
+    keys |= {af: ["af-name"],
+             f"{af}/{IOSBGP}ipv4-unicast/{IOSBGP}network/{IOSBGP}with-mask": ["number", "mask"]}
+    had = cli("router bgp 65001", " network 10.255.0.22 mask 255.255.255.128")
+    has = cli("router bgp 65001", " address-family ipv4",
+              "  network 10.255.0.22 mask 255.255.255.128",
+              "  network 198.51.100.0 mask 255.255.255.128")
+    removed = [line for line in undo(change, RUNNING, now, keys, had, has) if line[1]]
+    assert [path.rsplit("/", 1)[1] for path, *_ in removed] == ["with-mask"]
+    assert not rollback.cli_lost(had, has)          # moved is not lost
+
+
+def test_undo_puts_back_a_changed_value_and_a_removed_entry(server):
     now = RUNNING.replace("<hostname>xe1</hostname>", "<hostname>other</hostname>")
-    assert restore(server, now, ["router"]) is None
-    (native,) = restore(server, now, ["hostname"])
-    assert [(e.tag, e.text, e.get(OP)) for e in native] == [(NS + "hostname", "xe1", "replace")]
+    assert undo(NATIVE % "<hostname>other</hostname>", RUNNING, now) == [("/hostname", None, "xe1")]
+    gone = "<neighbor><id>10.0.2.2</id><remote-as>65002</remote-as></neighbor>"
+    change = bgp(f'<neighbor xmlns:nc="{core.BASE}" nc:operation="remove"><id>10.0.2.2</id>'
+                 "</neighbor>")
+    assert ("/router/bgp/neighbor/remote-as", None, "65002") in undo(
+        change, RUNNING, RUNNING.replace(gone, ""))
 
 
-def test_restore_removes_a_list_entry_that_was_not_there(server):
-    now = RUNNING.replace("<interface>", "<username><name>other</name></username><interface>")
-    (native,) = restore(server, now, ["username"])
-    gone, back = native
-    assert gone.get(OP) == "remove" and [e.text for e in gone] == ["other"]
-    assert back.get(OP) == "replace" and back[0].text == "holddown"
+def test_undo_puts_back_what_the_change_displaced_and_nothing_else(server):
+    port = ("<interface><GigabitEthernet><name>2</name><ip><address>%s</address></ip>"
+            "</GigabitEthernet></interface>")
+    fixed = "<primary><address>10.0.0.1</address><mask>255.0.0.0</mask></primary>"
+    before = reply("<hostname>xe1</hostname>" + port % fixed)
+    where = "/interface/GigabitEthernet"
+    # The address gave way to DHCP; somebody else took the hostname out meanwhile.
+    assert undo(NATIVE % (port % "<dhcp/>"), before, reply(port % "<dhcp/>")) == [
+        (f"{where}/name", None, "2"), (f"{where}/ip/address/dhcp", "remove", None),
+        (f"{where}/ip/address/primary/address", None, "10.0.0.1"),
+        (f"{where}/ip/address/primary/mask", None, "255.0.0.0")]
+    # A "replace" of a neighbour that left its AS number out.
+    change = bgp(f'<neighbor xmlns:nc="{core.BASE}" nc:operation="replace"><id>10.0.2.2</id>'
+                 "<shutdown/></neighbor>")
+    now = RUNNING.replace("<remote-as>65002</remote-as>", "<shutdown/>")
+    assert undo(change, RUNNING, now)[2:] == [
+        ("/router/bgp/neighbor/shutdown", "remove", None),
+        ("/router/bgp/neighbor/remote-as", None, "65002")]
 
 
-def test_restore_removes_a_part_that_did_not_exist(server):
-    now = RUNNING.replace("<interface>", "<banner><motd>hi</motd></banner><interface>")
-    (native,) = restore(server, now, ["banner"])
-    assert [(e.tag, e.get(OP), len(e)) for e in native] == [(NS + "banner", "remove", 0)]
+def test_undo_removes_a_new_entry_whole_with_what_the_router_added_to_it(server):
+    change = NATIVE % "<interface><Loopback><name>99</name></Loopback></interface>"
+    now = RUNNING.replace("</interface>", "<Loopback><name>99</name><logging><event/></logging>"
+                          "</Loopback></interface>")
+    assert undo(change, RUNNING, now, None, cli(), cli("interface Loopback99")) == [
+        ("/interface/Loopback", "remove", None)]
+
+
+def test_nothing_is_saved_when_the_command_line_lost_something(server):
+    router = Router(RUNNING)
+    known = {"cli": cli("router bgp 65001", " redistribute static")}
+    note = rollback.check_and_save(router, known, cli("router bgp 65001"), IOSXE)
+    assert "NOT SAVED" in note and "router bgp 65001 / redistribute static" in note
+    assert "Not saved" in rollback.check_and_save(router, known, None, IOSXE)
+    assert not router.sent
+    assert rollback.check_and_save(router, known, known["cli"], IOSXE) == ""
+    assert router.sent == ["dispatch"]
+    assert rollback.cli_lines("% Invalid input") is None
 
 
 def test_a_timed_commit_is_recorded_and_refuses_a_second(server, tmp_path, monkeypatch):
@@ -241,7 +337,7 @@ def test_a_timed_commit_is_recorded_and_refuses_a_second(server, tmp_path, monke
     config = core.config_element(BGP, core.PLATFORMS["iosxe"])
     token = rollback.arm("xe1", config, RUNNING, 60)
     record = rollback.record("xe1")
-    assert record["touched"] == [[NS + "native", NS + "router"]] and record["before"] == RUNNING
+    assert "<router>" in record["change"] and record["before"] == RUNNING
     assert "unconfirmed change" in server.load_and_commit_config("xe1", BGP, dry_run=True)
     rollback.forget("xe1", "another-token")
     assert rollback.record("xe1") is not None
@@ -279,6 +375,8 @@ def armed(server, monkeypatch, tmp_path, platform, router):
     monkeypatch.setattr(rollback.subprocess, "Popen", lambda *a, **k: None)
     monkeypatch.setitem(core.DEVICES, "r1", {"platform": platform})
     monkeypatch.setattr(core, "netconf", lambda name, timeout=60: contextlib.nullcontext(router))
+    monkeypatch.setattr(models, "lists", lambda session, name: None)
+    monkeypatch.setattr(cisco, "cli_config", lambda name: cli())
 
 
 def test_a_confirmed_commit_is_cancelled_and_what_is_left_of_it_put_back(server, tmp_path,
@@ -288,7 +386,8 @@ def test_a_confirmed_commit_is_cancelled_and_what_is_left_of_it_put_back(server,
         router = Router(now)
         armed(server, monkeypatch, tmp_path, "iosxe", router)
         assert "no confirmed commit is pending" in server.rollback_commit("r1")
-        rollback.arm("r1", core.config_element(BANNER, core.PLATFORMS["iosxe"]), RUNNING, 60)
+        rollback.arm("r1", core.config_element(BANNER, core.PLATFORMS["iosxe"]), RUNNING, 60,
+                     cli=cli())
         assert server.rollback_commit("r1").startswith("Rolled back on r1")
         assert router.sent[0] == ("cancel_commit", core.PERSIST)
         # 17.13 leaves some changes in place: those are put back, committed and saved.

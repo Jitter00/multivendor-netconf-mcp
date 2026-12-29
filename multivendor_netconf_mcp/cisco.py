@@ -21,6 +21,8 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
         return (f"Error on {router_name}: an unconfirmed change is waiting for its timer or "
                 f"is being undone. Confirm it, or try again when it is gone.")
     token = None
+    timed = own and not dry_run and confirm_timeout_secs > 0
+    cli = cli_config(router_name) if timed else None
     with core.netconf(router_name) as session:
         try:
             with session.locked("candidate"):
@@ -48,7 +50,8 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
                         return (f"Dry run: validated by {router_name}.{note}\nChanges:\n{listed}")
                     if confirm_timeout_secs > 0:
                         if own:
-                            token = rollback.arm(router_name, config, before, confirm_timeout_secs)
+                            token = rollback.arm(router_name, config, before,
+                                                 confirm_timeout_secs, cli=cli)
                         session.commit(confirmed=True, timeout=str(confirm_timeout_secs),
                                        persist=core.PERSIST)
                         token = None            # committed: the watchdog has work to do
@@ -99,13 +102,17 @@ def confirm(router_name, comment):
 def take_back(router_name, comment):
     """Undo the pending confirmed commit now, without waiting for its timer: IOS XE is
     told to cancel it, IOS XR to roll back to it (see _back_to_commit). Where the
-    router's own rollback does not undo every change (IOS XE), what the change touched is
-    then put back as it was, as the watchdog would have done after the timer."""
+    router's own rollback does not undo every change (IOS XE), what is left of the change
+    is then taken back, as the watchdog would have done after the timer."""
     _, platform = core.device(router_name)
     if platform.get("rollback_to_commit"):
         return _back_to_commit(router_name, comment)
     own = platform.get("own_rollback")
     record = rollback.record(router_name) if own else None
+    note = ""
+    if own and record and "change" not in record:
+        return (f"Error on {router_name}: an earlier version of this server made the pending "
+                f"commit. It is left to its timer and that version's watchdog.")
     if own and (not record or time.time() >= record["deadline"]):
         return (f"Error on {router_name}: no confirmed commit is pending. If its timer ran "
                 f"out, the previous configuration is restored.")
@@ -119,15 +126,30 @@ def take_back(router_name, comment):
                 # The router no longer holds it as pending. What counts is whether the
                 # change is still there, which is looked at next.
             if own:
+                cli_now = cli_config(router_name)
                 now = session.get_config("running", core.model_filter(platform)).data_xml
-                config = rollback.restore_config(record["before"], now, record["touched"],
-                                                 platform)
+                config = rollback.undo_config(
+                    record, now, platform,
+                    models.lists(session, core.DEVICES[router_name]["platform"]), cli_now)
                 if config is not None:
                     rollback.load_back(session, config, platform)
+                    note = rollback.check_and_save(session, record, cli_config(router_name),
+                                                   platform)
                 rollback.forget(router_name, record["token"])
         except RPCError as error:
             return f"Error on {router_name}: {core.complaint(error)}"
+    if note:
+        return f"Error on {router_name}: the change was taken back. {note}"
     return f"Rolled back on {router_name}: the configuration before the commit is restored."
+
+
+def cli_config(router_name):
+    """The running configuration as the command line shows it (see rollback.cli_lines), or
+    None when it cannot be read. NETCONF's reading of IOS XE can lack parts of it."""
+    try:
+        return rollback.cli_lines(command(router_name, "show running-config"))
+    except Exception:  # noqa: BLE001  the caller goes on without it, and does not save
+        return None
 
 
 ROLLBACK_ACT = "http://cisco.com/ns/yang/Cisco-IOS-XR-cfgmgr-rollback-act"
