@@ -25,15 +25,14 @@ pending confirmed commit permanent on any later commit, so the server refuses to
 while one is pending. On Junos, IOS XE and IOS XR it leaves alone a candidate that holds
 somebody's uncommitted work: nothing is loaded, discarded or committed then.
 
-IOS XE does not undo every unconfirmed change when the timer runs out (17.13 leaves a change
-under `router bgp` in place). For that platform the server keeps the configuration it read
-before a timed commit, and starts a watchdog of its own (this file run with --watch) that
-outlives the server: when the timer has run out and the change was not confirmed, it puts
-back the parts of the configuration the change touched, if the router has not.
+On IOS XE the rollback is the router's own, and not every release undoes every change: 17.13
+leaves a change under `router bgp` in place, 26.02.01 undoes it. docs/cisco.md says what was
+tried on which release.
 
 Arista EOS has no confirmed commit over NETCONF. There a timed commit carries a job for the
 switch's own scheduler, which puts back a copy of the configuration when the timer runs
-out; the same watchdog looks afterwards and loads the copy if the switch did not.
+out. A watchdog of the server's own (this file run with --watch), which outlives the
+server, looks afterwards and loads the copy if the switch did not.
 
     multivendor-netconf-mcp -f devices.json --models
 

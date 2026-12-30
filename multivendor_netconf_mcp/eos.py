@@ -82,7 +82,7 @@ def change(router_name, config_text, dry_run, confirm_timeout_secs, comment):
                 return (f"Dry run: accepted by {router_name}. The switch checks the rest "
                         f"when it commits.{note}\nChanges:\n" + "\n".join(held))
             if timed:
-                token = rollback.arm(router_name, config, before, confirm_timeout_secs,
+                token = rollback.arm(router_name, before, confirm_timeout_secs,
                                      diff.changes(before, wanted, platform))
                 # Last, so that the timer starts as near to the commit as can be.
                 core.edit(session, None, job(router_name, confirm_timeout_secs))
