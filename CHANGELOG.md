@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.2...v0.6.0) (2026-12-30)
+
+
+### Features
+
+* on IOS XE an unconfirmed change is undone by the router alone ([9110177](https://github.com/Jitter00/multivendor-netconf-mcp/commit/9110177ce3889d3c73ec3a6443315f6cd3a9f772))
+* on IOS XE an unconfirmed change is undone by the router alone ([f2e392e](https://github.com/Jitter00/multivendor-netconf-mcp/commit/f2e392eba3991e380b977634f0e8e5c7f719b7c2))
+
 ## [0.5.2](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.1...v0.5.2) (2026-12-29)
 
 
