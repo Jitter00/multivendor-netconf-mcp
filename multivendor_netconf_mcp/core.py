@@ -42,8 +42,6 @@ EOS_RPC = "http://arista.com/yang/rpc/netconf"
 #           what they import).
 #   named   whether a change line starts with the top-level element's name.
 #   save    the call that saves the running configuration, where a commit does not.
-#   own_rollback   the router's timer does not undo every change, so the server's watchdog
-#           checks when it has run out and restores what the change touched.
 #   confirm_needs_check   IOS XR answers "ok" to a confirm when nothing is pending, for
 #           example after the timer has already undone the change. It refuses to validate
 #           while a confirmed commit is pending, which tells the two apart.
@@ -62,7 +60,6 @@ PLATFORMS = {
         "named": True,
         "save": ('<copy-config xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><target>'
                  "<startup/></target><source><running/></source></copy-config>"),
-        "own_rollback": True,
         # What the watchdog loads if the switch's own job did not put the copy back.
         "restore_commands": ("rollback clean-config", f"copy {EOS_COPY} session-config"),
         # OpenConfig keeps an entry's settings in <config>, whose first leaf repeats the key.
@@ -76,7 +73,6 @@ PLATFORMS = {
         "models": re.compile(r"^Cisco-IOS-XE-(?!.*(?:oper|rpc|events|deviation))"),
         "named": False,
         "save": '<save-config xmlns="http://cisco.com/yang/cisco-ia"/>',
-        "own_rollback": True,
     },
     "iosxr": {
         "ncclient": "iosxr", "netmiko": "cisco_xr",

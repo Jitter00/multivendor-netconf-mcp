@@ -32,26 +32,21 @@ configuration through several models, and the dry run compares one of them.
 
 ## How IOS XE behaved
 
-- **On 17.13 the router's timer does not undo a BGP change.** A change under `router bgp`
-  that is committed with a timer and left unconfirmed is still in the running configuration
-  afterwards, and `cancel-commit` answers `ok` and leaves it too. Changes such as an
-  interface description or a static route are rolled back. The server therefore keeps the
-  change, and the configuration from before it, and starts a watchdog that outlives it:
-  fifteen seconds after the timer, if the change was not confirmed and is still there, it
-  takes back what the change wrote, and nothing else. If the machine running the server
-  goes down before the timer, nothing undoes the change.
+- **The rollback is the router's own, and older releases do not undo every change.** An
+  unconfirmed BGP change stays in the running configuration after its timer on 17.3.8a,
+  17.12.2 and 17.13.1a, and on the last two so do a local user and a VTY line setting. On
+  26.02.01 all 24 kinds of change that were tried are undone, those included. Releases in
+  between were not tried. Try your own release before relying on the timer: commit a BGP
+  neighbour with a short one, leave it, and look at `show running-config` afterwards.
+  Up to 0.5.2 the server undid such a change itself; it no longer does.
+- **`rollback_commit` cancels the pending commit.** 26.02.01 undoes the change at once.
+  17.13.1a answers `ok` and keeps a BGP change, so the server compares the configuration
+  before and after the cancel, and reports an error when nothing changed.
 - **The NETCONF reading can lack configuration that the router has.** With `network`,
   `redistribute` and a neighbour's route map directly under `router bgp`, the command line
-  shows them and `get_config` does not, however long one waits. They appear once an
-  `address-family ipv4` exists. Up to 0.5.1 the watchdog and `rollback_commit` replaced the
-  whole of `router` with such a reading: taking back one `network` under a new address
-  family deleted those three lines and saved that to startup.
-- **After taking a change back, the server compares with the command line** and saves to
-  startup only if every line from before the change is still there. If one is missing, or
-  the command line could not be read, it does not save and says so, in the reply of
-  `rollback_commit` or in `watchdog.log`. A line that IOS XE moved under an address family
-  is not missing: the router keeps the new form, which means the same.
-- **The rollback was on time** otherwise: 60-second timers restored the configuration
+  shows them and `get_config` does not (17.13.1a; on 26.02.01 seen for `network` and
+  `redistribute`). They appear once an `address-family ipv4` exists.
+- **The rollback was on time** where there was one: 60-second timers restored the configuration
   after 61 to 65 seconds.
 - **Without a persist id, closing the session rolls the change back at once.**
 - **A pending confirmed commit locks the configuration** for other NETCONF sessions.
@@ -99,8 +94,4 @@ configuration through several models, and the dry run compares one of them.
   IOS XRv 9000 (7.11); other hardware may print these differently.
 - ncclient accepts any host key from these platforms, whatever it is asked to check. The
   server therefore compares the key itself, before the login is sent.
-- Without the router's model (`--models`), the IOS XE watchdog tells list entries apart by
-  their first leaf.
-- A list entry that the change made is removed whole only if the command line shows it as
-  new. Otherwise only the settings the change wrote are removed, and an empty entry can stay.
 - `get_config` returns the configuration as the router holds it, password hashes included.

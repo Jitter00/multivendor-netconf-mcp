@@ -1,6 +1,5 @@
 """Arista EOS: the change list in the OpenConfig models, and the timer in the scheduler."""
 import pytest
-from lxml import etree
 
 from multivendor_netconf_mcp import core, diff, eos, models, rollback
 
@@ -138,8 +137,7 @@ def test_a_timed_commit_leaves_a_job_on_the_switch_and_confirming_takes_it_out(s
     copy, job = switch.sent[switch.sent.index("commit") - 1]
     assert copy.startswith("copy running-config flash:") and " at 15:30:06 12/05/2026 " in job
     assert "copy_config" not in switch.sent                 # not saved until confirmed
-    record = rollback.record("eos1")
-    assert f"{{{IF}}}interfaces" in [top.tag for top in etree.fromstring(record["change"])]
+    assert rollback.record("eos1")
     assert "unconfirmed change" in server.load_and_commit_config("eos1", DESC, dry_run=True)
     assert server.confirm_commit("eos1") == "Commit confirmed on eos1."
     assert ["no schedule netconf-mcp-rollback"] in switch.sent and rollback.record("eos1") is None
