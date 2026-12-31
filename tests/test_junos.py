@@ -101,17 +101,47 @@ HISTORY = ("<rpc-reply><commit-information><commit-history><sequence-number>0"
            "</commit-history></commit-information></rpc-reply>")
 
 
-@pytest.mark.parametrize("latest,entry,pending", [
-    ("<commit-confirmed>rollback pending</commit-confirmed>", {}, True),
-    ("<log>a comment</log>", {}, False),
-    # Releases without the marker: told by the comment, when the device list says so.
-    ("<comment>commit confirmed, rollback in 2mins</comment>", {}, False),
-    ("<comment>commit confirmed, rollback in 2mins</comment>", {"legacy_pending": True}, True),
-    ("<log>commit confirmed, rollback in 2mins</log>", {"legacy_pending": True}, False),
+VERSION = ("<rpc-reply><software-information><host-name>vsrx1</host-name>"
+           "<junos-version>%s</junos-version></software-information></rpc-reply>")
+COMMENT = "<comment>commit confirmed, rollback in 2mins</comment>"
+
+
+@pytest.mark.parametrize("latest,entry,version,pending", [
+    ("<commit-confirmed>rollback pending</commit-confirmed>", {}, "23.4R1.9", True),
+    ("<log>a comment</log>", {}, "20.4R3.8", False),
+    # Releases without the marker are told by the comment; the release says which they are.
+    (COMMENT, {}, "20.4R3.8", True),
+    (COMMENT, {}, "19.4R1", True),
+    (COMMENT, {}, "21.1R1", False),
+    (COMMENT, {}, "23.4R1.9", False),
+    ("<log>commit confirmed, rollback in 2mins</log>", {}, "20.4R3.8", False),
+    # The device list decides in place of the release, either way.
+    (COMMENT, {"legacy_pending": True}, "23.4R1.9", True),
+    (COMMENT, {"legacy_pending": False}, "20.4R3.8", False),
 ])
-def test_a_pending_confirmed_commit_is_told_from_the_latest_entry(server, latest, entry, pending):
-    session = Session({"get-commit-information": HISTORY % latest})
+def test_a_pending_confirmed_commit_is_told_from_the_latest_entry(server, latest, entry,
+                                                                  version, pending):
+    session = Session({"get-commit-information": HISTORY % latest,
+                       "get-software-information": VERSION % version})
     assert junos.pending(session, entry) is pending
+
+
+def test_a_release_that_is_not_told_has_nothing_pending_by_its_comment(server):
+    session = Session({"get-commit-information": HISTORY % COMMENT,
+                       "get-software-information": "<rpc-reply><software-information/>"
+                                                   "</rpc-reply>"})
+    assert junos.pending(session, {}) is False
+
+
+def test_the_release_is_asked_for_only_when_the_comment_is_all_there_is(server):
+    marked = Session({"get-commit-information":
+                      HISTORY % "<commit-confirmed>rollback pending</commit-confirmed>"})
+    plain = Session({"get-commit-information": HISTORY % "<log>a comment</log>"})
+    listed = Session({"get-commit-information": HISTORY % COMMENT})
+    assert junos.pending(marked, {}) and not junos.pending(plain, {})
+    assert junos.pending(listed, {"legacy_pending": True})
+    assert not any("get-software-information" in sent
+                   for session in (marked, plain, listed) for sent in session.sent)
 
 
 def test_a_change_is_loaded_as_xml_or_as_set_lines(server):
