@@ -1,5 +1,6 @@
 """What every part of the server shares: the device list, the platforms, a NETCONF session."""
 import copy
+import getpass
 import json
 import logging
 import os
@@ -174,9 +175,17 @@ def device(router):
     return entry, PLATFORMS[entry["platform"]]
 
 
+def own_name(host, ssh_config):
+    """The user to log in as where the device list names none, as ssh has it: the OpenSSH
+    configuration's `User` for the host, else the name of the user running this."""
+    said = paramiko.SSHConfig.from_path(ssh_config).lookup(host) if ssh_config else {}
+    return said.get("user") or getpass.getuser()
+
+
 def login(router):
     """How to log in to a router, from its entry in the device list: {"password": ...} or
-    {"key_file": ...}, or neither for the SSH agent and the user's own keys; "ssh_config"
+    {"key_file": ...}, or neither for the SSH agent and the user's own keys; "username",
+    which is the user's own where the entry has none; "ssh_config"
     where the entry names an OpenSSH configuration file; and "known_hosts", the file a
     host key is looked up in (None: host keys are not checked)."""
     entry, _ = device(router)
@@ -193,6 +202,9 @@ def login(router):
             found[field] = str(Path(entry[field]).expanduser())
             if not Path(found[field]).is_file():
                 raise ValueError(f"Router {router}: {field} {found[field]} is not a file.")
+    if found["password"] and not entry.get("username"):
+        raise ValueError(f"Router {router} has a password and no username.")
+    found["username"] = entry.get("username") or own_name(entry["host"], found["ssh_config"])
     if entry.get("host_key_check", True) is False:
         found["known_hosts"] = None
     else:
@@ -250,7 +262,7 @@ def connect(entry, platform, how, port, known, timeout=TIMEOUT):
     keys = not how["password"]
     try:
         session.connect(
-            host=entry["host"], port=port, username=entry["username"],
+            host=entry["host"], port=port, username=how["username"],
             password=how["password"], timeout=60,
             hostkey_verify=known is not None, unknown_host_cb=check,
             # With a password, that login only; without one, SSH keys.

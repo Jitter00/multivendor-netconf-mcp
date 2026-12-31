@@ -98,11 +98,11 @@ runs whatever release is newest.
 
 | Field | Meaning |
 |---|---|
-| `host`, `username` | where and as whom to log in |
+| `host`, `username` | where and as whom to log in. Without a `username`, or with an empty one, the login is as `ssh` has it: the `User` of `ssh_config`, else the name of the user the server runs as |
 | `platform` | `junos`, `iosxe`, `iosxr` or `eos` |
 | `password_env` | the name of an environment variable that holds the password, so that it is not in the file |
 | `password` | the password itself. Prefer `password_env`, or keys |
-| `key_file` | a private key to log in with. With neither a password nor this, the login uses your SSH agent and your own keys |
+| `key_file` | a private key to log in with. With neither a password nor this (left out or empty), the login uses your SSH agent and your own keys |
 | `ssh_config` | an OpenSSH configuration file to read for this router (`HostName`, `User`, `IdentityFile`, `ProxyCommand`) |
 | `known_hosts` | the file the router's host key is looked up in, instead of the `known_hosts` file in your `.ssh` folder |
 | `host_key_check` | `false` turns host key checking off. For labs only |
