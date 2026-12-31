@@ -151,8 +151,11 @@ def command(router_name, command, format="text", timeout=core.TIMEOUT):
         try:
             ssh = ConnectHandler(
                 device_type=platform["netmiko"], host=entry["host"], port=port,
-                username=entry["username"], password=how["password"], conn_timeout=20,
-                use_keys=keys, key_file=how["key_file"] if keys else None,
+                username=how["username"], password=how["password"], conn_timeout=20,
+                # netmiko refuses use_keys=True where no key file is named; any other true
+                # value has paramiko look for the user's own keys.
+                use_keys=keys and (bool(how["key_file"]) or 1),
+                key_file=how["key_file"] if keys else None,
                 allow_agent=keys and not how["key_file"], ssh_config_file=how["ssh_config"],
                 # An unknown host key is refused; the keys come from the one file.
                 ssh_strict=how["known_hosts"] is not None,

@@ -1,6 +1,9 @@
 """How a router is logged in to, and which host key it has to show."""
+import getpass
+
 import paramiko
 import pytest
+from netmiko import ConnectHandler
 
 from multivendor_netconf_mcp import cisco, core, junos
 
@@ -28,6 +31,19 @@ def test_a_password_can_come_from_the_environment(routers, monkeypatch):
         core.login("r")
     with pytest.raises(ValueError, match="both"):
         core.login(routers("s", password="x", password_env="R_PASSWORD"))
+
+
+def test_without_a_username_the_login_is_as_ssh_would_have_it(routers, tmp_path, monkeypatch):
+    empty = {"username": "", "password_env": ""}
+    how = core.login(routers("r", **empty))
+    assert (how["username"], how["password"]) == (getpass.getuser(), None)
+    config = tmp_path / "config"
+    config.write_text("Host 192.0.2.1\n  User ops\n")
+    assert core.login(routers("s", **empty, ssh_config=str(config)))["username"] == "ops"
+    assert core.login(routers("t", username="me", ssh_config=str(config)))["username"] == "me"
+    monkeypatch.setenv("R_PASSWORD", "secret")
+    with pytest.raises(ValueError, match="no username"):
+        core.login(routers("u", username="", password_env="R_PASSWORD"))
 
 
 def test_a_key_file_and_an_ssh_config_have_to_exist(routers, tmp_path):
@@ -168,6 +184,32 @@ def test_the_command_line_login_checks_the_same_file(routers, tmp_path, monkeypa
     assert seen["password"] == "p" and seen["use_keys"] is False
     cisco.command(routers("y", platform="iosxe", password="p", host_key_check=False), "show x")
     assert seen["ssh_strict"] is False and seen["alt_host_keys"] is False
+
+
+def test_the_command_line_login_can_use_the_users_own_keys(routers, tmp_path, monkeypatch):
+    asked = {}
+
+    class Ssh:
+        def send_command(self, *a, **kw):
+            return "out"
+
+        def disconnect(self):
+            pass
+
+    def connect(**kw):      # netmiko's own checks, without the connection
+        asked.update(ConnectHandler(**kw, auto_connect=False)._connect_params_dict())
+        return Ssh()
+
+    monkeypatch.setattr(cisco, "ConnectHandler", connect)
+    name = routers("x", platform="iosxe", username="", password_env="",
+                   known_hosts=str(tmp_path / "kh"))
+    assert cisco.command(name, "show version") == "out"
+    assert asked["look_for_keys"] and asked["allow_agent"] and asked["password"] is None
+    assert asked["username"] == getpass.getuser()
+    key = tmp_path / "key"
+    key.write_text("x")
+    cisco.command(routers("y", platform="iosxe", key_file=str(key)), "show version")
+    assert asked["key_filename"] == str(key) and not asked["allow_agent"]
 
 
 def test_the_command_line_login_does_not_try_another_key_again(routers, tmp_path, monkeypatch):
