@@ -35,7 +35,7 @@ They were seen at commit `2fb721a` of junos-mcp-server, against vSRX on Junos 20
 |---|---|---|
 | What a dry run returns | The text of `show \| compare`. A program has to parse indentation, braces and quoted names to know what changed. | One line per changed leaf, as its path with list keys: `+ interfaces interface[ge-0/0/0] description = to vsrx1`. The same lines whether the change was written as XML or as set commands. |
 | Pipes in a show command | Passed to the router, which honours `display` and `compare` and drops `match`, `except`, `count`, `last` and the rest without saying so. The agent gets the whole output. (PyEZ's `cli()` documents this.) | Refused, with the reason. The server filters the output itself: `include`, `exclude`, `head`, `tail` and `count` parameters, the same on every platform. |
-| A confirmed commit that is still pending | Told by `<commit-confirmed>` in the commit history, which Junos 20.4 does not have. On that release a pending commit is not seen without a patch. | Told the same way, with a documented fallback for releases without the element (`"legacy_pending": true`). |
+| A confirmed commit that is still pending | Told by `<commit-confirmed>` in the commit history, which Junos 20.4 does not have. On that release a pending commit is not seen without a patch. | Told the same way. On releases without the element (20.4 and older), which the server knows by asking the router its release, it is told by the commit's comment. |
 | Vendors | Junos. | Junos, Cisco IOS XE, Cisco IOS XR and Arista EOS, with the same tools and the same change lines. |
 
 Where this server differs by design (on Junos; the Cisco platforms are in
@@ -107,7 +107,7 @@ runs whatever release is newest.
 | `known_hosts` | the file the router's host key is looked up in, instead of the `known_hosts` file in your `.ssh` folder |
 | `host_key_check` | `false` turns host key checking off. For labs only |
 | `port`, `ssh_port` | NETCONF port (830) and, on the Cisco platforms and EOS, the SSH port for show commands (22) |
-| `legacy_pending` | `true` for Junos releases whose commit history has no `<commit-confirmed>` element (20.4). Without it the server finds nothing pending there and refuses to confirm |
+| `legacy_pending` | Not needed as a rule. A Junos commit history without a `<commit-confirmed>` element (20.4 and older) is known from the router's release, and a pending commit is then told by its comment. `true` does so on a newer release that also lacks the element, `false` never does |
 
 On the Cisco platforms and EOS the server logs in twice, to NETCONF and to the SSH command
 line for show commands, with the same login. A key works for both on IOS XE; on IOS XR and

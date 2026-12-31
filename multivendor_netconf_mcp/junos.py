@@ -1,4 +1,6 @@
 """Junos: its own calls for loading, committing and running commands."""
+import re
+
 from lxml import etree
 from ncclient.operations import RPCError
 
@@ -15,11 +17,22 @@ def _texts(element, name):
             if isinstance(e.tag, str) and core.name(e) == name]
 
 
+NO_MARKER = (20, 4)     # the newest release checked that has no <commit-confirmed>
+
+
+def release(session):
+    """The router's Junos release as (major, minor), from 20.4R3.8; None if not told."""
+    reply = _reply(session, "<get-software-information/>")
+    found = re.match(r"(\d+)\.(\d+)", next(iter(_texts(reply, "junos-version")), ""))
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
 def pending(session, entry):
     """Whether the latest commit is a confirmed commit still waiting. Junos marks it with
     <commit-confirmed>rollback pending</commit-confirmed>. Releases without that element
-    (20.4) are told by the commit's comment, which there does not outlive the confirm; set
-    "legacy_pending": true for such a router."""
+    (20.4 and older) are told by the commit's comment, which there does not outlive the
+    confirm. The router's release says which it is; "legacy_pending" in its entry, true or
+    false, decides in place of the release."""
     reply = _reply(session, "<get-commit-information/>")
     latest = next((e for e in reply.iter()
                    if isinstance(e.tag, str) and core.name(e) == "commit-history"), None)
@@ -27,8 +40,13 @@ def pending(session, entry):
         return False
     if "rollback pending" in _texts(latest, "commit-confirmed"):
         return True
-    return bool(entry.get("legacy_pending")) and any(
-        text.startswith("commit confirmed, rollback in") for text in _texts(latest, "comment"))
+    if not any(text.startswith("commit confirmed, rollback in")
+               for text in _texts(latest, "comment")):
+        return False
+    if "legacy_pending" in entry:
+        return bool(entry["legacy_pending"])
+    told = release(session)
+    return told is not None and told <= NO_MARKER
 
 
 SET = ("set", "delete", "activate", "deactivate", "rename", "copy", "insert", "protect",
