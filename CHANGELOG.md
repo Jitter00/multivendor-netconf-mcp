@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.7.0...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* a pending confirmed commit on Junos 20.4 is seen without a setting ([8bd75bd](https://github.com/Jitter00/multivendor-netconf-mcp/commit/8bd75bd6c7801a03e1a90457771d5adb38ae6ef0))
+* a pending confirmed commit on Junos 20.4 is seen without a setting ([4f6cb32](https://github.com/Jitter00/multivendor-netconf-mcp/commit/4f6cb32f57847dc3c5e1ed1ec9327e538df7de48))
+
 ## [0.7.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
