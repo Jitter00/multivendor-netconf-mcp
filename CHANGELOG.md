@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### Features
+
+* log in with your own SSH key when the login is left empty ([35ee2bf](https://github.com/Jitter00/multivendor-netconf-mcp/commit/35ee2bf7142978a0efe9ae7f2e5f11220850b666))
+* log in with your own SSH key when the login is left empty ([da9ac71](https://github.com/Jitter00/multivendor-netconf-mcp/commit/da9ac71d2f715604efe6427597f71c79593c05b8))
+
 ## [0.6.0](https://github.com/Jitter00/multivendor-netconf-mcp/compare/v0.5.2...v0.6.0) (2026-12-30)
 
 
